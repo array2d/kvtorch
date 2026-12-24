@@ -8,7 +8,7 @@
 
 ```sh
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
-export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py"
+export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
 export LD_LIBRARY_PATH="$PWD/../deepx-heap-cuda/build:${LD_LIBRARY_PATH}"
 export OMP_NUM_THREADS=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
 run=$(mktemp -d)/training

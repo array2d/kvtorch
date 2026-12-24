@@ -4,8 +4,9 @@ kvtorch 把 PyTorch 的训练状态存入 [KVSpace](https://github.com/array2d/k
 
 ## 模块分工
 
+- [deepx-heap-cuda Python 绑定](https://github.com/array2d/deepx-heap-cuda/tree/5e50bfb39038f79c76993be9fd1d129467499bfb/bindings/py) 负责显存分配、句柄导出与撤销、读写和只读映射。它可以独立于 KVSpace 和 PyTorch 使用。
 - [KVSpace Python 绑定](https://github.com/array2d/kvspace/tree/47b3c62076cbce435fd8b22ce22896798e05ac4c/bindings/py) 负责寻址、分配、XValue 属性读写和主机内存映射。
-- [kvspace.py](kvtorch/kvspace.py) 管理槽位锁、发布计数、进程唤醒和显存句柄。读取槽位时把共享锁交给映射持有，最后一个视图释放后才能复用槽位。它可以独立于 PyTorch 导入。
+- [kvspace.py](kvtorch/kvspace.py) 管理槽位锁、发布计数、进程唤醒和显存句柄在 KVTree 中的登记与发布。读取槽位时把共享锁交给映射持有，最后一个视图释放后才能复用槽位。它可以独立于 PyTorch 导入。
 - [kvtorch.py](kvtorch/kvtorch.py) 将主机和显存映射为 PyTorch 张量，提供状态读写、环形缓冲区和 AdamW 绑定。显存持有进程用 `python3 -m kvtorch.kvtorch "$run"` 启动。
 
 ## 张量生命周期的至高规则
@@ -145,8 +146,15 @@ gradient = open_tensor(directory, "gradient.heads.head.weight")
 git clone https://github.com/array2d/kvspace.git ../kvspace
 git -C ../kvspace checkout --detach 47b3c62076cbce435fd8b22ce22896798e05ac4c
 git clone https://github.com/array2d/deepx-heap-cuda.git ../deepx-heap-cuda
+git -C ../deepx-heap-cuda checkout --detach 5e50bfb39038f79c76993be9fd1d129467499bfb
 bash ../kvspace/ci/deps.sh
 make build device
+```
+
+`make test` 从两个仓库的 `bindings/py` 加载 Python 绑定。单独验证显存映射和撤销时，在 deepx-heap-cuda 仓库运行以下命令。
+
+```sh
+LD_LIBRARY_PATH="$PWD/build:$LD_LIBRARY_PATH" PYTHONPATH=bindings/py python3 bindings/py/tests/test_mapping.py
 ```
 
 两张显卡各运行一个训练进程，使用 NVIDIA 集合通信库（NCCL）。

@@ -4,10 +4,10 @@ import mmap
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import cache
 from pathlib import Path
 from weakref import WeakSet
 
+import deepx_heap_cuda
 import kvspace as kvspace_binding
 
 kvspace_binding.configure(os.environ["KVSPACE_LIBRARY"])
@@ -24,7 +24,7 @@ _linux = ctypes.CDLL("libc.so.6", use_errno=True)
 IN_CLOSE_WRITE = 8
 LANGTYPE = 1
 TENSOR_TYPE = 3
-HANDLE_TYPE = b"[96]uint8"
+HANDLE_TYPE = f"[{deepx_heap_cuda.HANDLE_SIZE}]uint8".encode()
 
 
 def _guard(path, flags):
@@ -154,87 +154,17 @@ def state_destination(directory, name, number):
             yield destination
 
 
-class DeviceMapping(ctypes.Structure):
-    _fields_ = [("address", ctypes.c_void_p), ("length", ctypes.c_uint64)]
-
-
-class DeviceHandle(ctypes.Structure):
-    _fields_ = [("endpoint", ctypes.c_uint8 * 24), ("allocation", ctypes.c_uint8 * 32),
-                ("capacity", ctypes.c_uint64), ("device", ctypes.c_uint8 * 16),
-                ("offset", ctypes.c_uint64), ("length", ctypes.c_uint64)]
-
-
-@cache
-def _cuda_library():
-    library = ctypes.CDLL("libdeepx_heap_cuda.so")
-    output = ctypes.POINTER(ctypes.POINTER(DeviceMapping))
-    library.deepxCudaAllocate.argtypes = [ctypes.c_uint64, output]
-    library.deepxCudaExport.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(DeviceMapping),
-                                       ctypes.POINTER(DeviceHandle)]
-    library.deepxCudaOpen.argtypes = [ctypes.POINTER(DeviceHandle), output]
-    library.deepxCudaOpenReadOnly.argtypes = library.deepxCudaOpen.argtypes
-    library.deepxCudaClose.argtypes = [ctypes.POINTER(DeviceMapping)]
-    library.deepxCudaRevoke.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint8)]
-    library.deepxCudaShutdown.argtypes = [ctypes.c_void_p]
-    return library
-
-
-def _call(function, *arguments):
-    status = function(*arguments)
-    if status:
-        raise OSError(-status, "deepx-heap-cuda")
-
-
-def device_exchange(release):
-    owner = ctypes.c_void_p()
-    release.callback(_call, _cuda_library().deepxCudaShutdown, owner)
-    return owner
-
-
-def _extent(fields):
-    return max(handle.offset + handle.length for handle, _ in fields.values())
-
-
-def allocate_device_memory(fields):
-    pointer = ctypes.POINTER(DeviceMapping)()
-    _call(_cuda_library().deepxCudaAllocate, _extent(fields), ctypes.byref(pointer))
-    return pointer
-
-
-def export_device(owner, release, pointer):
-    handle = DeviceHandle()
-    library = _cuda_library()
-    _call(library.deepxCudaExport, ctypes.byref(owner), pointer, ctypes.byref(handle))
-    release.callback(_call, library.deepxCudaRevoke, handle.endpoint, handle.allocation)
-    return handle
-
-
-def open_device(fields, writable):
-    handle = DeviceHandle.from_buffer_copy(next(iter(fields.values()))[0])
-    handle.offset = 0
-    handle.length = _extent(fields)
-    pointer = ctypes.POINTER(DeviceMapping)()
-    library = _cuda_library()
-    acquire = library.deepxCudaOpen if writable else library.deepxCudaOpenReadOnly
-    _call(acquire, ctypes.byref(handle), ctypes.byref(pointer))
-    return pointer
-
-
-def close_device(pointer):
-    _call(_cuda_library().deepxCudaClose, pointer)
-
-
 def device_root(group, slot):
     return f"/device/{group}/slot/{slot}/"
 
 
 def reserve_device_field(kvspace, group, name, offset, length, kind):
-    handle = DeviceHandle(offset=offset, length=length)
+    handle = deepx_heap_cuda.Handle(offset=offset, length=length)
     attributes = {LANGTYPE: HANDLE_TYPE, TENSOR_TYPE: kind}
     for slot in range(2):
         path = device_root(group, slot) + name
-        value = kvspace.allocate(path, ctypes.sizeof(handle), attributes, kvspace_binding.KVSPACE_STORAGE_DEVICE_MEMORY)
-        value.body[:] = memoryview(handle).cast("B")
+        value = kvspace.allocate(path, deepx_heap_cuda.HANDLE_SIZE, attributes, kvspace_binding.KVSPACE_STORAGE_DEVICE_MEMORY)
+        value.body[:] = handle.buffer
 
 
 def device_layout(kvspace, group, slot, names=None):
@@ -243,9 +173,9 @@ def device_layout(kvspace, group, slot, names=None):
     for name in kvspace.list(root) if names is None else names:
         value = kvspace.xvalue(root + name)
         if (value.storage != kvspace_binding.KVSPACE_STORAGE_DEVICE_MEMORY or value.get_attr(LANGTYPE) != HANDLE_TYPE
-                or value.body_length != ctypes.sizeof(DeviceHandle)):
+                or value.body_length != deepx_heap_cuda.HANDLE_SIZE):
             raise ValueError(root + name)
-        fields[name] = DeviceHandle.from_buffer_copy(value.body), value.get_attr(TENSOR_TYPE).decode()
+        fields[name] = deepx_heap_cuda.Handle.from_buffer_copy(value.body), value.get_attr(TENSOR_TYPE).decode()
     return fields
 
 
@@ -254,5 +184,5 @@ def publish_device_handles(directory, layouts, handles):
         for (group, slot), handle in handles.items():
             for name, (field, _) in layouts[group, slot].items():
                 handle.offset, handle.length = field.offset, field.length
-                kvspace.xvalue(device_root(group, slot) + name).body[:] = memoryview(handle).cast("B")
+                kvspace.xvalue(device_root(group, slot) + name).body[:] = handle.buffer
         store_counter(kvspace, "/device/ready", 1)

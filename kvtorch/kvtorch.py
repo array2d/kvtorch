@@ -3,10 +3,11 @@ import mmap
 import signal
 import sys
 import weakref
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
 
+import deepx_heap_cuda
 import torch
 
 from . import kvspace as kvspace_protocol
@@ -126,16 +127,16 @@ def read_ring(kvspace, name, number, fields):
     return _read_slot(kvspace, name, number % _capacity(kvspace), fields)
 
 
-def _unmap(device, pointer, guard):
+def _unmap(device, mapping, guard):
     with torch.cuda.device(device):
-        kvspace_protocol.close_device(pointer)
+        mapping.close()
 
 
 class _Storage:
-    def __init__(self, pointer, guard):
-        self.__cuda_array_interface__ = dict(shape=(pointer.contents.length,), typestr="|u1",
-                                             data=(pointer.contents.address, False), version=3)
-        weakref.finalize(self, _unmap, torch.cuda.current_device(), pointer, guard)
+    def __init__(self, mapping, guard):
+        self.__cuda_array_interface__ = dict(shape=(mapping.length,), typestr="|u1",
+                                             data=(mapping.address, False), version=3)
+        weakref.finalize(self, _unmap, torch.cuda.current_device(), mapping, guard)
 
 
 def batch_field(name):
@@ -152,8 +153,8 @@ def reserve_device(kvspace, groups):
             offset += (tensor.nbytes + 255) // 256 * 256
 
 
-def _device_views(pointer, fields, guard=None):
-    storage = torch.as_tensor(_Storage(pointer, guard), device="cuda")
+def _device_views(mapping, fields, guard=None):
+    storage = torch.as_tensor(_Storage(mapping, guard), device="cuda")
     views = {}
     for name, (handle, kind) in fields.items():
         shape, dtype = decode_langtype(kind, handle.length)
@@ -161,20 +162,23 @@ def _device_views(pointer, fields, guard=None):
     return views
 
 
-def _allocate_device_slot(owner, release, fields, source):
-    pointer = kvspace_protocol.allocate_device_memory(fields)
-    views = _device_views(pointer, fields)
+def _slot_length(fields):
+    return max(handle.offset + handle.length for handle, _ in fields.values())
+
+
+def _allocate_device_slot(exchange, fields, source):
+    mapping = deepx_heap_cuda.allocate(_slot_length(fields))
+    views = _device_views(mapping, fields)
     if source is not None:
         for name, target in views.items():
             copy_tensor(name, target, source[name])
-    return kvspace_protocol.export_device(owner, release, pointer)
+    return exchange.export(mapping)
 
 
 @contextmanager
 def own_device_storage(directory):
     torch.cuda.synchronize()
-    with kvspace_protocol.exclusive(directory, "device"), ExitStack() as release:
-        owner = kvspace_protocol.device_exchange(release)
+    with kvspace_protocol.exclusive(directory, "device"), deepx_heap_cuda.Exchange() as exchange:
         with kvspace_protocol.serialize(directory, "device.update"):
             with kvspace_protocol.connect(Path(directory) / "checkpoint") as archive:
                 state = read_state(archive, "training")
@@ -188,7 +192,7 @@ def own_device_storage(directory):
             handles = {}
             for (group, slot), fields in layouts.items():
                 source = state if positions[group] % 2 == slot else None
-                handles[group, slot] = _allocate_device_slot(owner, release, fields, source)
+                handles[group, slot] = _allocate_device_slot(exchange, fields, source)
             del source, state
             kvspace_protocol.publish_device_handles(directory, layouts, handles)
         try:
@@ -203,7 +207,10 @@ def _map_device_slot(kvspace, group, slot, writable, names=None):
         raise RuntimeError("device storage is offline")
     fields = kvspace_protocol.device_layout(kvspace, group, slot, names)
     guard = None if writable else kvspace_protocol.pin(kvspace.directory, "device." + group, slot)
-    return _device_views(kvspace_protocol.open_device(fields, writable), fields, guard)
+    handle = deepx_heap_cuda.Handle.from_buffer_copy(next(iter(fields.values()))[0])
+    handle.offset, handle.length = 0, _slot_length(fields)
+    acquire = deepx_heap_cuda.open if writable else deepx_heap_cuda.open_read_only
+    return _device_views(acquire(handle), fields, guard)
 
 
 class TrainingDeviceWriter:
