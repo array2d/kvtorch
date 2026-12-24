@@ -9,10 +9,10 @@ from kvtorch.kvtorch import read_device_state, read_ring, read_state, scalars, w
 
 @torch.no_grad()
 def sample(directory):
-    with connect(directory) as space:
-        settings = scalars(space, "/configuration/")
-        architecture = scalars(space, "/model/")
-        begin = load_counter(space, "/reinforcement_learning/written")
+    with connect(directory) as kvspace:
+        settings = scalars(kvspace, "/configuration/")
+        architecture = scalars(kvspace, "/model/")
+        begin = load_counter(kvspace, "/reinforcement_learning/written")
     torch.cuda.synchronize()
     with torch.device("meta"):
         model = VisionTransformer(**architecture)
@@ -21,10 +21,10 @@ def sample(directory):
     for number in range(begin + 1, total + 1):
         watch_reach(directory, "/dataloader/written", number)
         watch_reach(directory, "/training/published", number - 1)
-        with connect(directory) as space:
-            batch = read_ring(space, "dataloader", number, ("image", "target"))
-            state = read_state(space, "training")
-            weights = read_device_state(space, "model", names)
+        with connect(directory) as kvspace:
+            batch = read_ring(kvspace, "dataloader", number, ("image", "target"))
+            state = read_state(kvspace, "training")
+            weights = read_device_state(kvspace, "model", names)
         parameters = {name.removeprefix("parameter."): weights[name] for name in names}
         images = batch["image"].to(next(iter(parameters.values())).device)
         probabilities = torch.func.functional_call(model, parameters, images, strict=True).log_softmax(1).cpu()

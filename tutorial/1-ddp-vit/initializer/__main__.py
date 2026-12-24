@@ -37,22 +37,22 @@ def initialize(directory, settings, architecture, fields):
     gradients = {key: value for key, value in fields.items() if batch_field(key)}
     progress = {key: value for key, value in fields.items() if key not in model and key not in gradients}
 
-    def configure(space):
+    def configure(kvspace):
         for root, parameters in (("configuration", settings), ("model", architecture)):
             for key, value in parameters.items():
                 dtype = {bool: torch.bool, int: torch.int64, float: torch.float64}[type(value)]
-                write_tensor(space, f"/{root}/{key}", torch.tensor(value, dtype=dtype))
+                write_tensor(kvspace, f"/{root}/{key}", torch.tensor(value, dtype=dtype))
 
-    with connect(directory, create=True) as space:
-        configure(space)
-        reserve_state(space, "training", progress, consumed)
-        reserve_device(space, dict(model=model, gradient=gradients))
-        write_tensor(space, "/control/paused", torch.tensor(0, dtype=torch.uint64))
-        write_tensor(space, "/control/admitted", torch.tensor(consumed, dtype=torch.uint64))
-        reserve_ring(space, "dataloader", dict(
+    with connect(directory, create=True) as kvspace:
+        configure(kvspace)
+        reserve_state(kvspace, "training", progress, consumed)
+        reserve_device(kvspace, dict(model=model, gradient=gradients))
+        write_tensor(kvspace, "/control/paused", torch.tensor(0, dtype=torch.uint64))
+        write_tensor(kvspace, "/control/admitted", torch.tensor(consumed, dtype=torch.uint64))
+        reserve_ring(kvspace, "dataloader", dict(
             image=torch.empty(batch, 3, architecture["image_size"], architecture["image_size"]),
             sample=torch.empty(batch, dtype=torch.int64), target=torch.empty(batch, dtype=torch.int64)), consumed)
-        reserve_ring(space, "reinforcement_learning", dict(
+        reserve_ring(kvspace, "reinforcement_learning", dict(
             action=torch.empty(batch, dtype=torch.int64), reward=torch.empty(batch),
             behavior_log_probability=torch.empty(batch), policy_step=torch.tensor(0)), consumed)
     with connect(directory / "checkpoint", create=True) as archive:

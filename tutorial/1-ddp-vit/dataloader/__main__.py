@@ -8,10 +8,10 @@ from kvtorch.kvtorch import scalars, write_ring
 
 
 def load(directory):
-    with connect(directory) as space:
-        settings = scalars(space, "/configuration/")
-        model = scalars(space, "/model/")
-        begin = load_counter(space, "/dataloader/written")
+    with connect(directory) as kvspace:
+        settings = scalars(kvspace, "/configuration/")
+        model = scalars(kvspace, "/model/")
+        begin = load_counter(kvspace, "/dataloader/written")
     batch = settings["local_batch"] * settings["processes"]
     size = batch * settings["batches_per_epoch"]
     generator = torch.Generator().manual_seed(settings["seed"])

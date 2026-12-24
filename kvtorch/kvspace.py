@@ -8,9 +8,9 @@ from functools import cache
 from pathlib import Path
 from weakref import WeakSet
 
-import kvspace
+import kvspace as kvspace_binding
 
-kvspace.configure(os.environ["KVSPACE_LIBRARY"])
+kvspace_binding.configure(os.environ["KVSPACE_LIBRARY"])
 _connections = ContextVar("connections", default=())
 _readers = WeakSet()
 _atomic = ctypes.CDLL("libatomic.so.1")
@@ -66,49 +66,49 @@ def connect(directory, create=False):
     token = _connections.set((*active, directory))
     try:
         with _guard(directory / "access", fcntl.LOCK_EX):
-            with kvspace.KVSpace(f"shm://{directory}/space") as space:
-                space.directory = directory
-                space.initializing = create
-                yield space
+            with kvspace_binding.KVSpace(f"shm://{directory}/space") as kvspace:
+                kvspace.directory = directory
+                kvspace.initializing = create
+                yield kvspace
     finally:
         _connections.reset(token)
 
 
-def inline_value(space, path):
-    value = space.xvalue(path)
-    if value.storage != kvspace.KVSPACE_STORAGE_INLINE:
+def inline_value(kvspace, path):
+    value = kvspace.xvalue(path)
+    if value.storage != kvspace_binding.KVSPACE_STORAGE_INLINE:
         raise ValueError(path)
     return value
 
 
-def map_slot(space, role, slot, access, names=None):
+def map_slot(kvspace, role, slot, access, names=None):
     root = f"/{role}/slot/{slot}/"
-    fields = space.list(root) if names is None else names
-    values = {name: inline_value(space, root + name) for name in fields}
-    guard = pin(space.directory, role, slot) if access == mmap.ACCESS_COPY else None
-    bodies = space.map_bodies(values, access, guard)
+    fields = kvspace.list(root) if names is None else names
+    values = {name: inline_value(kvspace, root + name) for name in fields}
+    guard = pin(kvspace.directory, role, slot) if access == mmap.ACCESS_COPY else None
+    bodies = kvspace.map_bodies(values, access, guard)
     return {name: (body, values[name].get_attr(LANGTYPE)) for name, body in bodies.items()}
 
 
-def _counter(space, path):
-    value = inline_value(space, path)
+def _counter(kvspace, path):
+    value = inline_value(kvspace, path)
     if value.get_attr(LANGTYPE) != b"uint64" or value.body_length != 8 or value.body_address % 8:
         raise ValueError(path)
     return value.body_address
 
 
-def load_counter(space, path):
-    return _load(_counter(space, path), 2)
+def load_counter(kvspace, path):
+    return _load(_counter(kvspace, path), 2)
 
 
-def store_counter(space, path, value):
-    with open(space.directory / "publication", "a"):
-        _store(_counter(space, path), value, 3)
+def store_counter(kvspace, path, value):
+    with open(kvspace.directory / "publication", "a"):
+        _store(_counter(kvspace, path), value, 3)
 
 
 def watch(directory, path, ready):
-    with connect(directory) as space:
-        current = load_counter(space, path)
+    with connect(directory) as kvspace:
+        current = load_counter(kvspace, path)
         if ready(current):
             return current
     descriptor = _linux.inotify_init1(os.O_CLOEXEC)
@@ -119,8 +119,8 @@ def watch(directory, path, ready):
         if _linux.inotify_add_watch(descriptor, os.fsencode(marker), IN_CLOSE_WRITE) < 0:
             raise OSError(ctypes.get_errno(), marker)
         while True:
-            with connect(directory) as space:
-                current = load_counter(space, path)
+            with connect(directory) as kvspace:
+                current = load_counter(kvspace, path)
             if ready(current):
                 return current
             events.read(4096)
@@ -130,25 +130,25 @@ def watch_reach(directory, path, target):
     return watch(directory, path, lambda current: current >= target)
 
 
-def published_number(space, name):
-    return load_counter(space, f"/{name}/published")
+def published_number(kvspace, name):
+    return load_counter(kvspace, f"/{name}/published")
 
 
 @contextmanager
 def publishing_slot(directory, name, slot, counter, number):
     with reclaim(directory, name, slot):
-        with connect(directory) as space:
-            destination = map_slot(space, name, slot, mmap.ACCESS_WRITE)
+        with connect(directory) as kvspace:
+            destination = map_slot(kvspace, name, slot, mmap.ACCESS_WRITE)
         yield destination
-        with connect(directory) as space:
-            store_counter(space, counter, number)
+        with connect(directory) as kvspace:
+            store_counter(kvspace, counter, number)
 
 
 @contextmanager
 def state_destination(directory, name, number):
     with exclusive(directory, name + ".publish"):
-        with connect(directory) as space:
-            if number != published_number(space, name) + 1:
+        with connect(directory) as kvspace:
+            if number != published_number(kvspace, name) + 1:
                 raise ValueError((name, number))
         with publishing_slot(directory, name, number % 2, f"/{name}/published", number) as destination:
             yield destination
@@ -228,21 +228,21 @@ def device_root(group, slot):
     return f"/device/{group}/slot/{slot}/"
 
 
-def reserve_device_field(space, group, name, offset, length, kind):
+def reserve_device_field(kvspace, group, name, offset, length, kind):
     handle = DeviceHandle(offset=offset, length=length)
     attributes = {LANGTYPE: HANDLE_TYPE, TENSOR_TYPE: kind}
     for slot in range(2):
         path = device_root(group, slot) + name
-        value = space.allocate(path, ctypes.sizeof(handle), attributes, kvspace.KVSPACE_STORAGE_DEVICE_MEMORY)
+        value = kvspace.allocate(path, ctypes.sizeof(handle), attributes, kvspace_binding.KVSPACE_STORAGE_DEVICE_MEMORY)
         value.body[:] = memoryview(handle).cast("B")
 
 
-def device_layout(space, group, slot, names=None):
+def device_layout(kvspace, group, slot, names=None):
     root = device_root(group, slot)
     fields = {}
-    for name in space.list(root) if names is None else names:
-        value = space.xvalue(root + name)
-        if (value.storage != kvspace.KVSPACE_STORAGE_DEVICE_MEMORY or value.get_attr(LANGTYPE) != HANDLE_TYPE
+    for name in kvspace.list(root) if names is None else names:
+        value = kvspace.xvalue(root + name)
+        if (value.storage != kvspace_binding.KVSPACE_STORAGE_DEVICE_MEMORY or value.get_attr(LANGTYPE) != HANDLE_TYPE
                 or value.body_length != ctypes.sizeof(DeviceHandle)):
             raise ValueError(root + name)
         fields[name] = DeviceHandle.from_buffer_copy(value.body), value.get_attr(TENSOR_TYPE).decode()
@@ -250,9 +250,9 @@ def device_layout(space, group, slot, names=None):
 
 
 def publish_device_handles(directory, layouts, handles):
-    with connect(directory) as space:
+    with connect(directory) as kvspace:
         for (group, slot), handle in handles.items():
             for name, (field, _) in layouts[group, slot].items():
                 handle.offset, handle.length = field.offset, field.length
-                space.xvalue(device_root(group, slot) + name).body[:] = memoryview(handle).cast("B")
-        store_counter(space, "/device/ready", 1)
+                kvspace.xvalue(device_root(group, slot) + name).body[:] = memoryview(handle).cast("B")
+        store_counter(kvspace, "/device/ready", 1)

@@ -4,7 +4,7 @@ kvtorch 把 PyTorch 的训练状态存入 [KVSpace](https://github.com/array2d/k
 
 ## 模块分工
 
-- [KVSpace Python 绑定](https://github.com/array2d/kvspace/tree/40e89790a97bd33f1bc27b651aeddf279a72fb14/bindings/py) 负责寻址、分配、XValue 属性读写和主机内存映射。
+- [KVSpace Python 绑定](https://github.com/array2d/kvspace/tree/47b3c62076cbce435fd8b22ce22896798e05ac4c/bindings/py) 负责寻址、分配、XValue 属性读写和主机内存映射。
 - [kvspace.py](kvtorch/kvspace.py) 管理槽位锁、发布计数、进程唤醒和显存句柄。读取槽位时把共享锁交给映射持有，最后一个视图释放后才能复用槽位。它可以独立于 PyTorch 导入。
 - [kvtorch.py](kvtorch/kvtorch.py) 将主机和显存映射为 PyTorch 张量，提供状态读写、环形缓冲区和 AdamW 绑定。显存持有进程用 `python3 -m kvtorch.kvtorch "$run"` 启动。
 
@@ -133,7 +133,7 @@ weight = open_tensor(directory, "parameter.heads.head.weight")
 gradient = open_tensor(directory, "gradient.heads.head.weight")
 ```
 
-每次打开独立选择当前提交。需要同一批的多个张量时，在同一个 `connect` 内调用 `read_device_state(space, "model")` 和 `read_device_state(space, "gradient")`。读者禁止原地写入，写入只读映射会触发 CUDA 访问错误。用完后释放所有引用，长时间持有切片会阻塞该槽的下一次复用。
+每次打开独立选择当前提交。需要同一批的多个张量时，在同一个 `connect` 内调用 `read_device_state(kvspace, "model")` 和 `read_device_state(kvspace, "gradient")`。读者禁止原地写入，写入只读映射会触发 CUDA 访问错误。用完后释放所有引用，长时间持有切片会阻塞该槽的下一次复用。
 
 **零复制范围是注册张量的显存发布和读取。** 训练计算直接落到注册显存，读取方直接映射相同的物理页。只有检查点进程负责把训练快照从显存归档到主机。持有进程启动时从归档恢复显存。输入传输、采样结果回传、混合精度溢出判断和分布式通信仍有数据移动。当前注册优化器限定本教程的稠密、单参数组 AdamW，所有参数每批都参与计算。
 
@@ -143,7 +143,7 @@ gradient = open_tensor(directory, "gradient.heads.head.weight")
 
 ```sh
 git clone https://github.com/array2d/kvspace.git ../kvspace
-git -C ../kvspace checkout --detach 40e89790a97bd33f1bc27b651aeddf279a72fb14
+git -C ../kvspace checkout --detach 47b3c62076cbce435fd8b22ce22896798e05ac4c
 git clone https://github.com/array2d/deepx-heap-cuda.git ../deepx-heap-cuda
 bash ../kvspace/ci/deps.sh
 make build device

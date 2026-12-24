@@ -9,7 +9,7 @@ from threading import Event
 
 import torch
 
-from . import kvspace
+from . import kvspace as kvspace_protocol
 
 
 def encode_langtype(shape, dtype):
@@ -31,32 +31,32 @@ def _host_tensor(body, kind):
     return torch.frombuffer(body, dtype=dtype).view(shape)
 
 
-def _value(space, path):
-    value = kvspace.inline_value(space, path)
-    return _host_tensor(value.body, value.get_attr(kvspace.LANGTYPE))
+def _value(kvspace, path):
+    value = kvspace_protocol.inline_value(kvspace, path)
+    return _host_tensor(value.body, value.get_attr(kvspace_protocol.LANGTYPE))
 
 
-def allocate_tensor(space, path, shape, dtype):
-    if not space.initializing:
+def allocate_tensor(kvspace, path, shape, dtype):
+    if not kvspace.initializing:
         raise RuntimeError("allocation requires initialization")
-    return space.allocate(path, dtype.itemsize * math.prod(shape), {kvspace.LANGTYPE: encode_langtype(shape, dtype)})
+    return kvspace.allocate(path, dtype.itemsize * math.prod(shape), {kvspace_protocol.LANGTYPE: encode_langtype(shape, dtype)})
 
 
-def write_tensor(space, path, value):
-    target = allocate_tensor(space, path, value.shape, value.dtype)
+def write_tensor(kvspace, path, value):
+    target = allocate_tensor(kvspace, path, value.shape, value.dtype)
     torch.frombuffer(target.body, dtype=value.dtype).view(value.shape).copy_(value.detach())
 
 
-def scalars(space, directory):
-    return {name: _value(space, directory + name).item() for name in space.list(directory)}
+def scalars(kvspace, directory):
+    return {name: _value(kvspace, directory + name).item() for name in kvspace.list(directory)}
 
 
 def _host_views(layout):
     return {name: _host_tensor(body, kind) for name, (body, kind) in layout.items()}
 
 
-def _read_slot(space, role, slot, names=None):
-    return _host_views(kvspace.map_slot(space, role, slot, mmap.ACCESS_COPY, names))
+def _read_slot(kvspace, role, slot, names=None):
+    return _host_views(kvspace_protocol.map_slot(kvspace, role, slot, mmap.ACCESS_COPY, names))
 
 
 def copy_tensor(name, target, value, non_blocking=False):
@@ -72,21 +72,21 @@ def copy_fields(destination, fields, non_blocking=False):
         copy_tensor(name, destination[name], value, non_blocking)
 
 
-def reserve_slots(space, name, capacity, fields):
+def reserve_slots(kvspace, name, capacity, fields):
     for slot in range(capacity):
         for field, value in fields.items():
-            allocate_tensor(space, f"/{name}/slot/{slot}/{field}", value.shape, value.dtype)
+            allocate_tensor(kvspace, f"/{name}/slot/{slot}/{field}", value.shape, value.dtype)
 
 
-def reserve_state(space, name, fields, number=0):
-    reserve_slots(space, name, 2, fields)
-    copy_fields(_host_views(kvspace.map_slot(space, name, number % 2, mmap.ACCESS_WRITE)), fields)
-    write_tensor(space, f"/{name}/published", torch.tensor(number, dtype=torch.uint64))
+def reserve_state(kvspace, name, fields, number=0):
+    reserve_slots(kvspace, name, 2, fields)
+    copy_fields(_host_views(kvspace_protocol.map_slot(kvspace, name, number % 2, mmap.ACCESS_WRITE)), fields)
+    write_tensor(kvspace, f"/{name}/published", torch.tensor(number, dtype=torch.uint64))
 
 
 @contextmanager
 def publishing_state(directory, name, number):
-    with kvspace.state_destination(directory, name, number) as layout:
+    with kvspace_protocol.state_destination(directory, name, number) as layout:
         yield _host_views(layout)
 
 
@@ -95,40 +95,40 @@ def commit_state(directory, name, number, fields):
         copy_fields(destination, fields)
 
 
-def read_state(space, name):
-    return _read_slot(space, name, kvspace.published_number(space, name) % 2)
+def read_state(kvspace, name):
+    return _read_slot(kvspace, name, kvspace_protocol.published_number(kvspace, name) % 2)
 
 
-def _capacity(space):
-    return _value(space, "/configuration/ring_capacity").item()
+def _capacity(kvspace):
+    return _value(kvspace, "/configuration/ring_capacity").item()
 
 
-def reserve_ring(space, name, fields, consumed=0):
-    write_tensor(space, f"/{name}/written", torch.tensor(consumed, dtype=torch.uint64))
-    reserve_slots(space, name, _capacity(space), fields)
+def reserve_ring(kvspace, name, fields, consumed=0):
+    write_tensor(kvspace, f"/{name}/written", torch.tensor(consumed, dtype=torch.uint64))
+    reserve_slots(kvspace, name, _capacity(kvspace), fields)
 
 
 def write_ring(directory, name, number, fields):
-    with kvspace.exclusive(directory, name + ".publish"):
+    with kvspace_protocol.exclusive(directory, name + ".publish"):
         counter = f"/{name}/written"
-        with kvspace.connect(directory) as space:
-            if number != kvspace.load_counter(space, counter) + 1:
+        with kvspace_protocol.connect(directory) as kvspace:
+            if number != kvspace_protocol.load_counter(kvspace, counter) + 1:
                 raise ValueError((name, number))
-            capacity = _capacity(space)
-        kvspace.watch_reach(directory, "/training/published", number - capacity)
-        with kvspace.publishing_slot(directory, name, number % capacity, counter, number) as destination:
+            capacity = _capacity(kvspace)
+        kvspace_protocol.watch_reach(directory, "/training/published", number - capacity)
+        with kvspace_protocol.publishing_slot(directory, name, number % capacity, counter, number) as destination:
             copy_fields(_host_views(destination), fields)
 
 
-def read_ring(space, name, number, fields):
-    if not kvspace.published_number(space, "training") < number <= kvspace.load_counter(space, f"/{name}/written"):
+def read_ring(kvspace, name, number, fields):
+    if not kvspace_protocol.published_number(kvspace, "training") < number <= kvspace_protocol.load_counter(kvspace, f"/{name}/written"):
         raise ValueError((name, number))
-    return _read_slot(space, name, number % _capacity(space), fields)
+    return _read_slot(kvspace, name, number % _capacity(kvspace), fields)
 
 
 def _unmap(device, pointer, guard):
     with torch.cuda.device(device):
-        kvspace.close_device(pointer)
+        kvspace_protocol.close_device(pointer)
 
 
 class _Storage:
@@ -142,13 +142,13 @@ def batch_field(name):
     return name.startswith("gradient.") or name in ("metrics", "scaler.scale", "scaler._growth_tracker")
 
 
-def reserve_device(space, groups):
-    write_tensor(space, "/device/ready", torch.tensor(0, dtype=torch.uint64))
+def reserve_device(kvspace, groups):
+    write_tensor(kvspace, "/device/ready", torch.tensor(0, dtype=torch.uint64))
     for group, fields in groups.items():
         offset = 0
         for name, tensor in sorted(fields.items()):
             kind = encode_langtype(tensor.shape, tensor.dtype)
-            kvspace.reserve_device_field(space, group, name, offset, tensor.nbytes, kind)
+            kvspace_protocol.reserve_device_field(kvspace, group, name, offset, tensor.nbytes, kind)
             offset += (tensor.nbytes + 255) // 256 * 256
 
 
@@ -162,85 +162,85 @@ def _device_views(pointer, fields, guard=None):
 
 
 def _allocate_device_slot(owner, release, fields, source):
-    pointer = kvspace.allocate_device_memory(fields)
+    pointer = kvspace_protocol.allocate_device_memory(fields)
     views = _device_views(pointer, fields)
     if source is not None:
         for name, target in views.items():
             copy_tensor(name, target, source[name])
-    return kvspace.export_device(owner, release, pointer)
+    return kvspace_protocol.export_device(owner, release, pointer)
 
 
 @contextmanager
 def own_device_storage(directory):
     torch.cuda.synchronize()
-    with kvspace.exclusive(directory, "device"), ExitStack() as release:
-        owner = kvspace.device_exchange(release)
-        with kvspace.serialize(directory, "device.update"):
-            with kvspace.connect(Path(directory) / "checkpoint") as archive:
+    with kvspace_protocol.exclusive(directory, "device"), ExitStack() as release:
+        owner = kvspace_protocol.device_exchange(release)
+        with kvspace_protocol.serialize(directory, "device.update"):
+            with kvspace_protocol.connect(Path(directory) / "checkpoint") as archive:
                 state = read_state(archive, "training")
-            with kvspace.connect(directory) as space:
-                kvspace.store_counter(space, "/device/ready", 0)
-                if state["consumed"].item() != kvspace.load_counter(space, "/training/published"):
+            with kvspace_protocol.connect(directory) as kvspace:
+                kvspace_protocol.store_counter(kvspace, "/device/ready", 0)
+                if state["consumed"].item() != kvspace_protocol.load_counter(kvspace, "/training/published"):
                     raise RuntimeError("device state lost beyond checkpoint, rebuild with --resume-from in a new directory")
                 positions = dict(model=state["step"].item(), gradient=state["consumed"].item())
-                layouts = {(group, slot): kvspace.device_layout(space, group, slot)
+                layouts = {(group, slot): kvspace_protocol.device_layout(kvspace, group, slot)
                            for group in positions for slot in range(2)}
             handles = {}
             for (group, slot), fields in layouts.items():
                 source = state if positions[group] % 2 == slot else None
                 handles[group, slot] = _allocate_device_slot(owner, release, fields, source)
             del source, state
-            kvspace.publish_device_handles(directory, layouts, handles)
+            kvspace_protocol.publish_device_handles(directory, layouts, handles)
         try:
             yield
         finally:
-            with kvspace.connect(directory) as space:
-                kvspace.store_counter(space, "/device/ready", 0)
+            with kvspace_protocol.connect(directory) as kvspace:
+                kvspace_protocol.store_counter(kvspace, "/device/ready", 0)
 
 
-def _map_device_slot(space, group, slot, writable, names=None):
-    if not kvspace.load_counter(space, "/device/ready"):
+def _map_device_slot(kvspace, group, slot, writable, names=None):
+    if not kvspace_protocol.load_counter(kvspace, "/device/ready"):
         raise RuntimeError("device storage is offline")
-    fields = kvspace.device_layout(space, group, slot, names)
-    guard = None if writable else kvspace.pin(space.directory, "device." + group, slot)
-    return _device_views(kvspace.open_device(fields, writable), fields, guard)
+    fields = kvspace_protocol.device_layout(kvspace, group, slot, names)
+    guard = None if writable else kvspace_protocol.pin(kvspace.directory, "device." + group, slot)
+    return _device_views(kvspace_protocol.open_device(fields, writable), fields, guard)
 
 
 class TrainingDeviceWriter:
     def __init__(self, directory, parameter):
         self.directory = directory
-        self.identity = kvspace.device_root("model", 0) + "parameter." + parameter
+        self.identity = kvspace_protocol.device_root("model", 0) + "parameter." + parameter
         self.handle = None
         self.refresh()
 
     def refresh(self):
-        with kvspace.connect(self.directory) as space:
-            handle = bytes(space.xvalue(self.identity).body)
+        with kvspace_protocol.connect(self.directory) as kvspace:
+            handle = bytes(kvspace.xvalue(self.identity).body)
             if handle == self.handle:
                 return False
-            self.weights = [_map_device_slot(space, "model", slot, True) for slot in range(2)]
-            self.gradients = [_map_device_slot(space, "gradient", slot, True) for slot in range(2)]
+            self.weights = [_map_device_slot(kvspace, "model", slot, True) for slot in range(2)]
+            self.gradients = [_map_device_slot(kvspace, "gradient", slot, True) for slot in range(2)]
             self.handle = handle
             return True
 
 
-def read_device_state(space, group, names=None):
-    number = kvspace.load_counter(space, "/training/published")
+def read_device_state(kvspace, group, names=None):
+    number = kvspace_protocol.load_counter(kvspace, "/training/published")
     if group == "model":
-        number = _value(space, f"/training/slot/{number % 2}/step").item()
-    return _map_device_slot(space, group, number % 2, False, names)
+        number = _value(kvspace, f"/training/slot/{number % 2}/step").item()
+    return _map_device_slot(kvspace, group, number % 2, False, names)
 
 
-def read_training_state(space):
-    return {**read_state(space, "training"), **read_device_state(space, "model"),
-            **read_device_state(space, "gradient")}
+def read_training_state(kvspace):
+    return {**read_state(kvspace, "training"), **read_device_state(kvspace, "model"),
+            **read_device_state(kvspace, "gradient")}
 
 
 def open_tensor(directory, name):
     torch.cuda.synchronize()
-    with kvspace.connect(directory) as space:
+    with kvspace_protocol.connect(directory) as kvspace:
         group = "gradient" if batch_field(name) else "model"
-        return read_device_state(space, group, (name,))[name]
+        return read_device_state(kvspace, group, (name,))[name]
 
 
 def initialize_adamw(model, optimizer):
@@ -342,13 +342,13 @@ class RegisteredAdamW(torch.optim.AdamW):
 
     def prepare(self, release, number, step, updating):
         directory = self.storage.directory
-        release.enter_context(kvspace.serialize(directory, "device.update"))
+        release.enter_context(kvspace_protocol.serialize(directory, "device.update"))
         if self.storage.refresh():
             for name, parameter in self.parameters.items():
                 self._bind(parameter, name, self.storage.weights[step % 2])
-        release.enter_context(kvspace.reclaim(directory, "device.gradient", number % 2))
+        release.enter_context(kvspace_protocol.reclaim(directory, "device.gradient", number % 2))
         if updating:
-            release.enter_context(kvspace.reclaim(directory, "device.model", (step + 1) % 2))
+            release.enter_context(kvspace_protocol.reclaim(directory, "device.model", (step + 1) % 2))
         for name, parameter in self.parameters.items():
             parameter.grad = self.storage.gradients[number % 2][f"gradient.{name}"].zero_()
 

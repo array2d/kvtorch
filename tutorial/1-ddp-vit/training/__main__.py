@@ -20,19 +20,19 @@ def admit(directory, number, rank):
         watch_reach(directory, "/control/admitted", number)
         return
     watch_reach(directory, "/reinforcement_learning/written", number)
-    with connect(directory) as space:
-        if load_counter(space, "/control/admitted") == number:
+    with connect(directory) as kvspace:
+        if load_counter(kvspace, "/control/admitted") == number:
             return
     watch(directory, "/control/paused", lambda paused: not paused)
-    with connect(directory) as space:
-        store_counter(space, "/control/admitted", number)
+    with connect(directory) as kvspace:
+        store_counter(kvspace, "/control/admitted", number)
 
 
 def inputs(directory, number, partition, device, step):
-    with connect(directory) as space:
-        trajectory = read_ring(space, "reinforcement_learning", number,
+    with connect(directory) as kvspace:
+        trajectory = read_ring(kvspace, "reinforcement_learning", number,
                                ("action", "reward", "behavior_log_probability", "policy_step"))
-        data = read_ring(space, "dataloader", number, ("image",))
+        data = read_ring(kvspace, "dataloader", number, ("image",))
     if trajectory["policy_step"].item() != step:
         raise ValueError("stale behavior policy")
     return [value[partition].to(device) for value in (
@@ -42,10 +42,10 @@ def inputs(directory, number, partition, device, step):
 def train(directory, device, rank, settings):
     with torch.cuda.device(0):
         torch.cuda.synchronize()
-    with torch.cuda.device(0), connect(directory) as space:
-        architecture = scalars(space, "/model/")
-        begin = published_number(space, "training")
-        state = read_training_state(space) if rank else read_state(space, "training")
+    with torch.cuda.device(0), connect(directory) as kvspace:
+        architecture = scalars(kvspace, "/model/")
+        begin = published_number(kvspace, "training")
+        state = read_training_state(kvspace) if rank else read_state(kvspace, "training")
     torch.manual_seed(settings["seed"])
     scaler = torch.amp.GradScaler("cuda", enabled=settings["mixed_precision"])
     if rank == 0:
@@ -105,8 +105,8 @@ def train(directory, device, rank, settings):
 
 def main(directory):
     rank = int(os.environ["RANK"])
-    with connect(directory) as space:
-        settings = scalars(space, "/configuration/")
+    with connect(directory) as kvspace:
+        settings = scalars(kvspace, "/configuration/")
     if any(int(os.environ[key]) != settings["processes"] for key in ("WORLD_SIZE", "LOCAL_WORLD_SIZE")):
         raise ValueError("training requires the configured group on a single host")
     device = torch.device("cuda", 0 if settings["shared_device"] else int(os.environ["LOCAL_RANK"]))

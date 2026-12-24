@@ -10,7 +10,7 @@ from pathlib import Path
 import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
-from kvtorch import kvspace
+from kvtorch import kvspace as kvspace_protocol
 from kvtorch.kvspace import connect, published_number, reclaim, store_counter, watch_reach
 from kvtorch.kvtorch import (
     _value, commit_state, initialize_adamw, live_training_fields, open_tensor, read_device_state, read_ring,
@@ -33,15 +33,15 @@ def rejects(exception):
 
 def check_lifetime(directory):
     fields = dict(value=torch.tensor([3.]), target=torch.tensor(1))
-    with connect(directory, create=True) as space:
-        write_tensor(space, "/configuration/ring_capacity", torch.tensor(1))
-        reserve_state(space, "training", fields)
-        reserve_ring(space, "input", fields)
+    with connect(directory, create=True) as kvspace:
+        write_tensor(kvspace, "/configuration/ring_capacity", torch.tensor(1))
+        reserve_state(kvspace, "training", fields)
+        reserve_ring(kvspace, "input", fields)
     write_ring(directory, "input", 1, fields)
-    with connect(directory) as space:
-        first = read_state(space, "training")["value"].requires_grad_()
-        second = read_state(space, "training")["value"]
-        retained = read_ring(space, "input", 1, ("value",))["value"][:]
+    with connect(directory) as kvspace:
+        first = read_state(kvspace, "training")["value"].requires_grad_()
+        second = read_state(kvspace, "training")["value"]
+        retained = read_ring(kvspace, "input", 1, ("value",))["value"][:]
         with rejects(RuntimeError), connect(directory):
             pass
     loss = first.square()
@@ -49,8 +49,8 @@ def check_lifetime(directory):
     loss.backward()
     assert first.grad.item() == 6
     commit_state(directory, "training", 1, fields)
-    with connect(directory) as space, rejects(ValueError):
-        read_ring(space, "input", 1, ("value",))
+    with connect(directory) as kvspace, rejects(ValueError):
+        read_ring(kvspace, "input", 1, ("value",))
     with rejects(RuntimeError):
         commit_state(directory, "training", 2, fields)
     with rejects(RuntimeError):
@@ -59,31 +59,31 @@ def check_lifetime(directory):
     commit_state(directory, "training", 2, fields)
     with rejects(ValueError):
         write_ring(directory, "input", 2, dict(value=torch.tensor([8.]), target=torch.tensor(1.)))
-    with connect(directory) as space:
+    with connect(directory) as kvspace:
         for number in (1, 2):
             with rejects(ValueError):
-                read_ring(space, "input", number, ("value",))
+                read_ring(kvspace, "input", number, ("value",))
     write_ring(directory, "input", 2, fields)
     print("PASS autograd isolation, alias lifetime, ring reuse and nested connections", flush=True)
 
 
 def check_notification(directory):
-    with connect(directory, create=True) as space:
-        write_tensor(space, "/number", torch.tensor(0, dtype=torch.uint64))
+    with connect(directory, create=True) as kvspace:
+        write_tensor(kvspace, "/number", torch.tensor(0, dtype=torch.uint64))
     reading, writing = os.pipe()
     child = os.fork()
     if not child:
         os.close(writing)
         os.read(reading, 1)
-        store = kvspace._store
+        store = kvspace_protocol._store
 
         def die_after_store(*arguments):
             store(*arguments)
             os.kill(os.getpid(), signal.SIGKILL)
 
-        kvspace._store = die_after_store
-        with connect(directory) as space:
-            store_counter(space, "/number", 1)
+        kvspace_protocol._store = die_after_store
+        with connect(directory) as kvspace:
+            store_counter(kvspace, "/number", 1)
         os._exit(1)
     os.close(reading)
     checks = 0
@@ -96,7 +96,7 @@ def check_notification(directory):
         return number == 1
 
     signal.alarm(10)
-    kvspace.watch(directory, "/number", ready)
+    kvspace_protocol.watch(directory, "/number", ready)
     signal.alarm(0)
     os.close(writing)
     assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == -signal.SIGKILL
@@ -137,10 +137,10 @@ def check_device(directory):
     torch.cuda.synchronize()
     with connect(directory / "checkpoint") as archive:
         state = read_state(archive, "training")
-    with connect(directory) as space:
-        assert state["consumed"].item() == published_number(space, "training")
+    with connect(directory) as kvspace:
+        assert state["consumed"].item() == published_number(kvspace, "training")
         for group in ("model", "gradient"):
-            for name, value in read_device_state(space, group).items():
+            for name, value in read_device_state(kvspace, group).items():
                 assert torch.equal(value.cpu(), state[name]), name
             del value
     allocated = torch.cuda.memory_allocated()
@@ -160,20 +160,20 @@ def check_device(directory):
     print("PASS registered model, moments, gradients, slice lifetime and 12 imports", flush=True)
 
 
-def stored_paths(space, directory="/"):
-    for name in space.list(directory):
+def stored_paths(kvspace, directory="/"):
+    for name in kvspace.list(directory):
         path = directory + name
         yield path
         if name.endswith("/"):
-            yield from stored_paths(space, path)
+            yield from stored_paths(kvspace, path)
 
 
 def check_tree(directory):
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
     tree = readme.split("## KVTree", 1)[1].split("```text\n/\n", 1)[1].split("```", 1)[0]
-    with connect(directory) as space, connect(directory / "checkpoint") as archive:
-        model = VisionTransformer(**scalars(space, "/model/"))
-        settings = scalars(space, "/configuration/")
+    with connect(directory) as kvspace, connect(directory / "checkpoint") as archive:
+        model = VisionTransformer(**scalars(kvspace, "/model/"))
+        settings = scalars(kvspace, "/configuration/")
         capacity = settings["ring_capacity"]
         scaler = torch.amp.GradScaler("cpu", enabled=settings["mixed_precision"])
         dynamic = {"scale", "_growth_tracker"} & scaler.state_dict().keys()
@@ -190,7 +190,7 @@ def check_tree(directory):
                              for key in names
                              for changing in (dynamic if "{dynamic}" in template else ("",))
                              for fixed in (static if "{static}" in template else ("",)))
-        assert set(stored_paths(space)) == paths, set(stored_paths(space)) ^ paths
+        assert set(stored_paths(kvspace)) == paths, set(stored_paths(kvspace)) ^ paths
         checkpoint = {key for key in paths if key.startswith(("/configuration/", "/model/", "/training/"))}
         for key in paths:
             if key.startswith(("/device/model/slot/", "/device/gradient/slot/")):
@@ -206,11 +206,11 @@ class InterruptedState(dict):
 
 def interrupt(directory, role, number, fields):
     if sys.argv[4] == "reference" and number == 2:
-        with connect(directory) as space:
-            store_counter(space, "/control/paused", 0)
+        with connect(directory) as kvspace:
+            store_counter(kvspace, "/control/paused", 0)
     if sys.argv[4] == "reference" and number == 5:
-        with connect(directory) as space:
-            store_counter(space, "/control/paused", 1)
+        with connect(directory) as kvspace:
+            store_counter(kvspace, "/control/paused", 1)
     assert all(value.device.type == "cpu" and value.ndim == 0 for value in fields.values())
     if sys.argv[4] == "partial" and number == 6:
         fields = InterruptedState(fields)
@@ -224,24 +224,24 @@ def check_interruption(directory, point, expected):
                              timeout=150, capture_output=True, text=True)
     if not failure.returncode or "SIGKILL" not in failure.stderr:
         raise RuntimeError(failure.stdout + failure.stderr)
-    with connect(directory) as space:
-        assert published_number(space, "training") == expected
-        state = read_state(space, "training")
+    with connect(directory) as kvspace:
+        assert published_number(kvspace, "training") == expected
+        state = read_state(kvspace, "training")
         assert state["consumed"].item() == expected
         assert state["accumulated"].item() == expected % 2
         if point == "partial":
-            assert _value(space, "/training/slot/0/step").item() == 3
-            assert _value(space, "/training/slot/0/consumed").item() == 4
+            assert _value(kvspace, "/training/slot/0/step").item() == 3
+            assert _value(kvspace, "/training/slot/0/consumed").item() == 4
         print(f"PASS {point}: resume at batch {expected + 1}", flush=True)
 
 
 def verify_full_batch(directory, number, recorded):
-    with connect(directory) as space:
-        settings = scalars(space, "/configuration/")
-        architecture = scalars(space, "/model/")
-        previous = read_training_state(space)
-        images = read_ring(space, "dataloader", number, ("image",))["image"]
-        actions = read_ring(space, "reinforcement_learning", number,
+    with connect(directory) as kvspace:
+        settings = scalars(kvspace, "/configuration/")
+        architecture = scalars(kvspace, "/model/")
+        previous = read_training_state(kvspace)
+        images = read_ring(kvspace, "dataloader", number, ("image",))["image"]
+        actions = read_ring(kvspace, "reinforcement_learning", number,
                             ("action", "reward", "behavior_log_probability"))
     model = VisionTransformer(**architecture)
     model.load_state_dict({name: previous["parameter." + name].cpu() for name, _ in model.named_parameters()})
@@ -346,8 +346,8 @@ def experiment(directory, mode, archive=None):
             assert torch.equal(tensor, open_tensor(directory, "parameter.encoder.ln.weight"))
             del tensor
             check_device(directory)
-            with connect(directory) as space:
-                store_counter(space, "/control/paused", 0)
+            with connect(directory) as kvspace:
+                store_counter(kvspace, "/control/paused", 0)
             print("PASS storage restart with live training and sampling processes", flush=True)
         if training.wait(timeout=240):
             raise RuntimeError(training.args)
@@ -373,7 +373,7 @@ def verify(reference, recovered):
         settings = scalars(control, "/configuration/")
         total = settings["epochs"] * settings["batches_per_epoch"]
         assert settings["learning_rate"] == 0.04
-        assert control.xvalue("/configuration/learning_rate").get_attr(kvspace.LANGTYPE) == b"float64"
+        assert control.xvalue("/configuration/learning_rate").get_attr(kvspace_protocol.LANGTYPE) == b"float64"
         with connect(reference / "checkpoint") as archive:
             original = read_state(archive, "training")
         assert original["parameter.heads.head.weight"].count_nonzero()
@@ -411,8 +411,8 @@ if __name__ == "__main__":
             if sys.argv[4] == "reference" and number == 2:
                 if rank == 0:
                     original_admit(directory, number, rank)
-                    with connect(directory) as space:
-                        store_counter(space, "/control/paused", 1)
+                    with connect(directory) as kvspace:
+                        store_counter(kvspace, "/control/paused", 1)
                     return
                 watch_reach(directory, "/control/paused", 1)
             original_admit(directory, number, rank)
