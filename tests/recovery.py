@@ -14,7 +14,7 @@ from kvtorch import shared_watch
 from kvtorch.host_tensor_mapping import _value, scalars, write_tensor
 from kvtorch.published_record import commit_state, published_number, read_state, reserve_state
 from kvtorch.shared_ring_buffer import read_ring, reserve_ring, write_ring
-from kvtorch.shared_space import connect
+from kvtorch.shared_space import connect, reclaim
 from kvtorch.shared_watch import store_counter, watch_reach
 from kvtorch.training_state_binding import initialize_adamw, restore_adamw, live_training_fields
 
@@ -132,30 +132,33 @@ def check_binding():
 
 
 def check_device(directory):
-    from kvtorch.device_tensor_mapping import load_device_tensor, publish_device_tensor
+    from kvtorch.device_tensor_mapping import open_tensor, read_device_state
 
     def resources():
         return len(os.listdir("/proc/self/fd")), len(os.listdir("/proc/self/task"))
 
-    with connect(directory, create=True):
+    torch.cuda.synchronize()
+    with connect(directory) as space:
+        state = read_state(space, "training")
+        for group in ("model", "gradient"):
+            for name, value in read_device_state(space, group).items():
+                assert torch.equal(value.cpu(), state[name]), name
+            del value
+    allocated = torch.cuda.memory_allocated()
+    saved = open_tensor(directory, "parameter.encoder.ln.weight")[:2]
+    assert torch.cuda.memory_allocated() == allocated
+    slot = state["step"].item() % 2
+    with rejects(RuntimeError), reclaim(directory, "device.model", slot):
         pass
-    with torch.cuda.stream(torch.cuda.Stream()):
-        tensor = torch.arange(12, device="cuda", dtype=torch.float32).reshape(3, 4).t()
-    with publish_device_tensor(directory, "weight", tensor):
-        subprocess.run([sys.executable, __file__, PROCESSES, BACKEND, directory, "device"], check=True, timeout=30)
-        load_device_tensor(directory, "weight").zero_()
-        saved = load_device_tensor(directory, "weight")[:]
-    assert torch.equal(saved, tensor)
-    with rejects(KeyError):
-        load_device_tensor(directory, "weight")
+    del saved
+    with reclaim(directory, "device.model", slot):
+        pass
     before = resources()
-    with rejects(RuntimeError), publish_device_tensor(directory, "weight", tensor):
-        raise RuntimeError("publisher interrupted")
     for _ in range(12):
-        with publish_device_tensor(directory, "weight", tensor):
-            assert torch.equal(load_device_tensor(directory, "weight"), tensor)
+        assert torch.equal(open_tensor(directory, "parameter.encoder.ln.weight").cpu(),
+                           state["parameter.encoder.ln.weight"])
     assert resources() == before, (resources(), before)
-    print("PASS cross-process device snapshots, revocation and 12 release cycles", flush=True)
+    print("PASS registered model, moments, gradients, slice lifetime and 12 imports", flush=True)
 
 
 def stored_paths(space, directory="/"):
@@ -179,7 +182,9 @@ def check_tree(directory):
             prefix, name = line.split("── ")
             parents[len(prefix) // 4:] = [name]
             template = "/" + "".join(parents)
-            count = 2 if template.startswith("/training/") else capacity
+            if template.startswith("/device/") and not settings["device_mapping"]:
+                continue
+            count = 2 if template.startswith(("/training/", "/device/")) else capacity
             names = model.state_dict() if "{name}" in template else ("",)
             for slot in range(count):
                 fields = scaler.state_dict() if "{field}" in template else ("",)
@@ -199,6 +204,9 @@ def interrupt(directory, role, number, fields):
     if sys.argv[4] == "reference" and number == 2:
         with connect(directory) as space:
             store_counter(space, "/control/paused", 0)
+    if sys.argv[4] == "reference" and number == 5 and os.getenv("DEVICE_MAPPING") == "1":
+        with connect(directory) as space:
+            store_counter(space, "/control/paused", 1)
     if sys.argv[4] == "reference" and number == 32:
         verify_full_batch(directory, number, fields)
     if sys.argv[4] == "partial" and number == 6:
@@ -264,11 +272,22 @@ def experiment(directory, mode, archive=None):
         options.append("--compiled")
     if os.getenv("MIXED_PRECISION") == "1":
         options.append("--mixed-precision")
+    registered = os.getenv("DEVICE_MAPPING") == "1"
+    if registered:
+        options.append("--device-mapping")
     if archive:
         options = ["--resume-from", archive]
     subprocess.run([*command, TUTORIAL + "initializer", directory, *options], check=True)
     check_tree(directory)
     workers = []
+
+    owner = None
+
+    def start_owner():
+        process = subprocess.Popen([*command, "kvtorch.device_tensor_mapping", directory], stdout=subprocess.PIPE)
+        if process.stdout.readline() != b"device storage ready\n":
+            raise RuntimeError("device storage failed to start")
+        return process
 
     def start(role):
         workers.append(subprocess.Popen([*command, TUTORIAL + role, directory]))
@@ -281,10 +300,16 @@ def experiment(directory, mode, archive=None):
         workers.clear()
 
     try:
+        if registered:
+            owner = start_owner()
+            check_device(directory)
         start("dataloader")
         start("reinforcement_learning")
         start("checkpoint")
         if mode == "interrupted":
+            if registered:
+                check_interruption(directory, "optimizer", 5)
+                check_device(directory)
             check_interruption(directory, "partial", 5)
             count = 0
             while True:
@@ -293,18 +318,45 @@ def experiment(directory, mode, archive=None):
                     if read_state(target, "training")["consumed"].item() == 5:
                         break
             kill_workers()
+            if registered:
+                check_device(directory)
             experiment(directory.parent / "rebuilt", "rebuilt", directory / "checkpoint")
             start("dataloader")
             start("reinforcement_learning")
             check_interruption(directory, "published", 8)
             start("checkpoint")
         launch = [__file__, PROCESSES, BACKEND, directory, mode] if mode == "reference" else ["-m", TUTORIAL + "training", directory]
-        subprocess.run([*LAUNCH, *launch], check=True, timeout=240)
+        training = subprocess.Popen([*LAUNCH, *launch])
+        workers.append(training)
+        if registered and mode == "reference":
+            from kvtorch.device_tensor_mapping import open_tensor
+            signal.alarm(180)
+            watch_reach(directory, "/reinforcement_learning/written", 6)
+            signal.alarm(0)
+            tensor = open_tensor(directory, "parameter.encoder.ln.weight")
+            owner.kill()
+            owner.wait()
+            with rejects(OSError):
+                open_tensor(directory, "parameter.encoder.ln.weight")
+            owner = start_owner()
+            assert torch.equal(tensor, open_tensor(directory, "parameter.encoder.ln.weight"))
+            del tensor
+            check_device(directory)
+            with connect(directory) as space:
+                store_counter(space, "/control/paused", 0)
+            print("PASS storage restart with live training and sampling processes", flush=True)
+        if training.wait(timeout=240):
+            raise RuntimeError(training.args)
         for worker in workers:
             if worker.wait(timeout=45):
                 raise RuntimeError(worker.args)
+        if registered:
+            check_device(directory)
     finally:
         kill_workers()
+        if owner is not None:
+            owner.terminate()
+            owner.wait(timeout=15)
 
 
 def verify(reference, recovered):
@@ -331,10 +383,7 @@ def verify(reference, recovered):
 
 
 if __name__ == "__main__":
-    if sys.argv[-1] == "device":
-        from kvtorch.device_tensor_mapping import load_device_tensor
-        assert torch.equal(load_device_tensor(sys.argv[3], "weight").cpu(), torch.arange(12).reshape(3, 4).t())
-    elif "RANK" in os.environ:
+    if "RANK" in os.environ:
         training = import_module(TUTORIAL + "training.__main__")
         original_admit = training.admit
 
@@ -348,6 +397,33 @@ if __name__ == "__main__":
                 watch_reach(directory, "/control/paused", 1)
             original_admit(directory, number, rank)
 
+        if sys.argv[4] == "reference" and os.getenv("DEVICE_MAPPING") == "1":
+            parallel = training.DistributedDataParallel
+
+            def compare_replicas(network, inputs):
+                weights = torch.nn.utils.parameters_to_vector(network.parameters()).detach()
+                copies = [torch.empty_like(weights) for _ in range(int(PROCESSES))]
+                torch.distributed.all_gather(copies, weights)
+                assert all(torch.equal(copy, weights) for copy in copies)
+
+            def checked_network(*arguments, **options):
+                network = parallel(*arguments, **options)
+                network.register_forward_pre_hook(compare_replicas)
+                return network
+
+            training.DistributedDataParallel = checked_network
+
+        if sys.argv[4] == "optimizer":
+            bind = training.RegisteredAdamW._bind
+
+            def interrupt_update(optimizer, parameter, name, target):
+                bind(optimizer, parameter, name, target)
+                if optimizer.state[parameter]["step"].item() == 3:
+                    torch.cuda.synchronize()
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+            training.RegisteredAdamW._bind = interrupt_update
+
         training.admit = pause_between_ranks
         training.commit_state = interrupt
         training.main(sys.argv[3])
@@ -356,8 +432,6 @@ if __name__ == "__main__":
             check_lifetime(Path(temporary) / "lifetime")
             check_notification(Path(temporary) / "notification")
             check_binding()
-            if os.getenv("DEVICE_MAPPING") == "1":
-                check_device(Path(temporary) / "device")
             reference, recovered = Path(temporary) / "reference", Path(temporary) / "recovered"
             experiment(reference, "reference")
             experiment(recovered, "interrupted")

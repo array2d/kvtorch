@@ -19,12 +19,17 @@ def decode_langtype(text):
     return shape, getattr(torch, datatype)
 
 
-def _layout(space, path):
+def value_offset(space, path):
     offset = ctypes.c_uint64()
     status = kvspace._L().kvspaceResolveOffset(space._kv, *kvspace.key_arguments(path), ctypes.byref(offset))
     if status:
         raise OSError(-status, path)
-    address = space._address(offset.value)
+    return offset.value
+
+
+def _layout(space, path):
+    offset = value_offset(space, path)
+    address = space._address(offset)
     length = ctypes.c_uint64.from_address(address).value
     attributes = ctypes.c_uint16.from_address(address + 8).value
     attribute = ctypes.string_at(address + kvspace.HEAD_LENGTH + length, attributes)
@@ -33,7 +38,7 @@ def _layout(space, path):
     shape, dtype = decode_langtype(attribute[3:].decode())
     if math.prod(shape) * dtype.itemsize != length:
         raise ValueError(path)
-    return offset.value + kvspace.HEAD_LENGTH, length, shape, dtype
+    return offset + kvspace.HEAD_LENGTH, length, shape, dtype
 
 
 def _value(space, path):

@@ -22,6 +22,10 @@ def exclusive(directory, role):
     return _guard(Path(directory) / (role + ".lock"), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def serialize(directory, role):
+    return _guard(Path(directory) / (role + ".lock"), fcntl.LOCK_EX)
+
+
 def pin(directory, role, slot):
     guard = _guard(directory / f"{role}.{slot}.lock", fcntl.LOCK_SH)
     _readers.add(guard)

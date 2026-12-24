@@ -17,9 +17,8 @@ build:
 	cmake --build "$(KVSPACE_LIBRARY)" --target kvspace -j
 
 device:
-	cmake -S "$(HEAP_SOURCE)" -B "$(HEAP_LIBRARY)" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+	cmake -S "$(HEAP_SOURCE)" -B "$(HEAP_LIBRARY)" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
 	cmake --build "$(HEAP_LIBRARY)" --target deepx_heap_cuda -j
-	$(CC) -shared -o "$(HEAP_LIBRARY)/libdeepx_heap_cuda.so" -Wl,--whole-archive "$(HEAP_LIBRARY)/libdeepx_heap_cuda.a" -Wl,--no-whole-archive -lcuda -pthread
 
 test:
 	LD_LIBRARY_PATH="$(HEAP_LIBRARY):$$LD_LIBRARY_PATH" $(PYTHON) tests/recovery.py $(PROCESSES) $(BACKEND)

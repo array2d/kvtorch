@@ -40,6 +40,12 @@ def initialize(directory, settings, architecture, fields):
                     write_tensor(space, f"/{root}/{key}", torch.tensor(value, dtype=dtype))
             reserve_state(space, "training", fields, consumed if destination == directory else 0)
             if destination == directory:
+                if settings["device_mapping"]:
+                    from kvtorch.device_tensor_mapping import reserve_device
+                    reserve_device(space, dict(
+                        model={key: value for key, value in fields.items()
+                               if key.startswith("parameter.") or key.endswith((".exp_avg", ".exp_avg_sq"))},
+                        gradient={key: value for key, value in fields.items() if key.startswith("gradient.")}))
                 write_tensor(space, "/control/paused", torch.tensor(0, dtype=torch.uint64))
                 write_tensor(space, "/control/admitted", torch.tensor(consumed, dtype=torch.uint64))
                 reserve_ring(space, "dataloader", dict(
@@ -57,11 +63,12 @@ if __name__ == "__main__":
     source.add_argument("--processes", type=int)
     source.add_argument("--resume-from", type=Path)
     parser.add_argument("--shared-device", action="store_true")
+    parser.add_argument("--device-mapping", action="store_true")
     parser.add_argument("--compiled", action="store_true")
     parser.add_argument("--mixed-precision", action="store_true")
     arguments = parser.parse_args()
     if arguments.resume_from:
-        if arguments.shared_device or arguments.compiled or arguments.mixed_precision:
+        if arguments.device_mapping or arguments.shared_device or arguments.compiled or arguments.mixed_precision:
             parser.error("the checkpoint supplies all execution settings")
         with connect(arguments.resume_from) as archive:
             settings = scalars(archive, "/configuration/")
@@ -70,5 +77,5 @@ if __name__ == "__main__":
         initialize(arguments.directory, settings, architecture, fields)
     else:
         settings = dict(CONFIGURATION, processes=arguments.processes, shared_device=arguments.shared_device,
-                        compiled=arguments.compiled, mixed_precision=arguments.mixed_precision)
+                        device_mapping=arguments.device_mapping, compiled=arguments.compiled, mixed_precision=arguments.mixed_precision)
         initialize(arguments.directory, settings, MODEL, initial_state(settings))

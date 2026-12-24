@@ -1,5 +1,6 @@
 import os
 import sys
+from contextlib import ExitStack
 from datetime import timedelta
 
 import torch
@@ -12,7 +13,7 @@ from kvtorch.published_record import commit_state, published_number, read_state
 from kvtorch.shared_ring_buffer import read_ring
 from kvtorch.shared_space import connect, exclusive
 from kvtorch.shared_watch import load_counter, store_counter, watch, watch_reach
-from kvtorch.training_state_binding import restore_adamw, live_training_fields
+from kvtorch.training_state_binding import RegisteredAdamW, live_training_fields, restore_adamw
 
 
 def admit(directory, number, rank):
@@ -45,15 +46,22 @@ def train(directory, device, rank, settings):
         begin = published_number(space, "training")
         state = read_state(space, "training")
     torch.manual_seed(settings["seed"])
-    model = VisionTransformer(**architecture).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=settings["learning_rate"], foreach=False)
+    registered = settings["device_mapping"] and rank == 0
     scaler = torch.amp.GradScaler("cuda", enabled=settings["mixed_precision"])
-    restore_adamw(model, optimizer, scaler, state)
+    if registered:
+        torch.cuda.synchronize()
+        with torch.device("meta"):
+            model = VisionTransformer(**architecture)
+        optimizer = RegisteredAdamW(model, scaler, state, directory)
+    else:
+        model = VisionTransformer(**architecture).to(device)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=settings["learning_rate"], foreach=False)
+        restore_adamw(model, optimizer, scaler, state)
     step = state["step"].item()
     del state
     if settings["compiled"]:
         model.compile()
-    network = DistributedDataParallel(model, device_ids=[device.index])
+    network = DistributedDataParallel(model, device_ids=[device.index], init_sync=not settings["device_mapping"])
     batch = settings["local_batch"]
     partition = slice(rank * batch, (rank + 1) * batch)
     total = settings["epochs"] * settings["batches_per_epoch"]
@@ -62,28 +70,38 @@ def train(directory, device, rank, settings):
         admit(directory, number, rank)
         images, action, reward, previous = inputs(directory, number, partition, device, step)
         torch.manual_seed(settings["seed"] + number * settings["processes"] + rank)
-        with torch.autocast("cuda", enabled=settings["mixed_precision"]):
-            logits = network(images)
-        current = logits.float().log_softmax(1)
-        ratio = (current.gather(1, action[:, None])[:, 0] - previous).exp()
-        loss = -(ratio * reward).mean()
-        scaler.scale(loss / settings["accumulation"]).backward()
         accumulated = number % settings["accumulation"]
-        if not accumulated:
-            scaler.step(optimizer)
-            scaler.update()
-            step = int(optimizer.state[next(model.parameters())]["step"].item())
-        metrics = torch.stack((reward.mean(), loss.detach()))
-        distributed.all_reduce(metrics)
-        metrics /= settings["processes"]
-        if rank == 0:
-            fields = live_training_fields(model, optimizer, scaler, step=step, accumulated=accumulated,
-                                  epoch=number // settings["batches_per_epoch"], consumed=number,
-                                  reward=metrics[0], loss=metrics[1])
-            commit_state(directory, "training", number, fields)
-            del fields
-        if not accumulated:
-            optimizer.zero_grad(set_to_none=True)
+        with ExitStack() as release:
+            pending = []
+            if settings["device_mapping"]:
+                pending = [(parameter, parameter.grad) for parameter in model.parameters() if parameter.grad is not None]
+                optimizer.zero_grad(set_to_none=True)
+            if registered:
+                optimizer.prepare(release, number, step, not accumulated)
+            with torch.autocast("cuda", enabled=settings["mixed_precision"]):
+                logits = network(images)
+            current = logits.float().log_softmax(1)
+            ratio = (current.gather(1, action[:, None])[:, 0] - previous).exp()
+            loss = -(ratio * reward).mean()
+            scaler.scale(loss / settings["accumulation"]).backward()
+            for parameter, gradient in pending:
+                parameter.grad.add_(gradient)
+            del pending
+            if not accumulated:
+                scaler.step(optimizer)
+                scaler.update()
+                step = int(optimizer.state[next(model.parameters())]["step"].item())
+            metrics = torch.stack((reward.mean(), loss.detach()))
+            distributed.all_reduce(metrics)
+            metrics /= settings["processes"]
+            if rank == 0:
+                fields = live_training_fields(model, optimizer, scaler, step=step, accumulated=accumulated,
+                                              epoch=number // settings["batches_per_epoch"], consumed=number,
+                                              reward=metrics[0], loss=metrics[1])
+                commit_state(directory, "training", number, fields)
+                del fields
+            if not accumulated:
+                optimizer.zero_grad(set_to_none=True)
 
 
 def main(directory):
