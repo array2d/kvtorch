@@ -1,19 +1,26 @@
 import sys
+import time
 
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
 from kvtorch.host_tensor_mapping import borrowed_tensor
-from kvtorch.published_record import commit_record, published_number
+from kvtorch.shared_ring_buffer import write_ring
 from kvtorch.shared_space import connect, exclusive
+from kvtorch.shared_watch import watch_reach
 
 CONFIGURATION = ("channels", "patch", "image", "tokens", "features", "heads", "hidden", "layers",
                  "actions", "processes", "local_batch", "accumulation", "batches_per_epoch",
                  "epochs", "learning_rate", "seed")
+RING_CAPACITY = 4
 
 
 def configuration(space):
     return {name: int(borrowed_tensor(space, "/configuration/" + name).item()) for name in CONFIGURATION}
+
+
+def wait_for_ring_space(directory, name, number):
+    watch_reach(directory, f"/{name}/consumed", number - RING_CAPACITY)
 
 
 def load(directory, settings, begin):
@@ -31,8 +38,10 @@ def load(directory, settings, begin):
         for index, (sample, image, target) in enumerate(loader, 1):
             number = epoch * len(loader) + index
             if number > begin:
+                wait_for_ring_space(directory, "dataloader", number)
                 with connect(directory) as space:
-                    commit_record(space, "dataloader", number, dict(sample=sample, image=image, target=target))
+                    write_ring(space, "dataloader", RING_CAPACITY, number,
+                               dict(sample=sample, image=image, target=target))
 
 
 def main():
@@ -40,7 +49,7 @@ def main():
     with exclusive(directory, "dataloader"):
         with connect(directory) as space:
             settings = configuration(space)
-            begin = published_number(space, "dataloader")
+            begin = int(borrowed_tensor(space, "/dataloader/written").item())
         load(directory, settings, begin)
 
 

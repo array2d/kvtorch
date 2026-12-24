@@ -58,3 +58,9 @@ wait
 模型类别为 ViT：`vision_transformer/model.py` 实现 patch 卷积、位置参数、TransformerEncoder 和分类头。
 新增 `/control/paused` 控制键：training 进程在每个微批次开始前读取它，非零时暂停等待，
 供检查点等其它事务协调冲突；初始值为 0。
+
+## watch 等待
+
+角色之间的进度等待统一用 `watch_reach(directory, path, target)`：body 为 `uint64` 标量，
+达到 `target` 立即退出 watch 进入下一步，否则 futex 等待。训练等 `/training/published`、
+`/dataloader/written`，dataloader 与 reinforcement_learning 等 `/dataloader/consumed` 腾出槽位。
