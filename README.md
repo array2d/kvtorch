@@ -4,7 +4,8 @@ kvtorch 把 PyTorch 的训练状态存入 [KVSpace](https://github.com/array2d/k
 
 ## 模块分工
 
-- [kvspace.py](kvtorch/kvspace.py) 管理 KVSpace 连接、XValue 布局、槽位锁、发布计数、进程唤醒和显存句柄。它可以独立于 PyTorch 导入。
+- [KVSpace Python 绑定](https://github.com/array2d/kvspace/tree/40e89790a97bd33f1bc27b651aeddf279a72fb14/bindings/py) 负责寻址、分配、XValue 属性读写和主机内存映射。
+- [kvspace.py](kvtorch/kvspace.py) 管理槽位锁、发布计数、进程唤醒和显存句柄。读取槽位时把共享锁交给映射持有，最后一个视图释放后才能复用槽位。它可以独立于 PyTorch 导入。
 - [kvtorch.py](kvtorch/kvtorch.py) 将主机和显存映射为 PyTorch 张量，提供状态读写、环形缓冲区和 AdamW 绑定。显存持有进程用 `python3 -m kvtorch.kvtorch "$run"` 启动。
 
 ## 张量生命周期的至高规则
@@ -141,7 +142,8 @@ gradient = open_tensor(directory, "gradient.heads.head.weight")
 使用 Linux 本机文件系统，需支持稀疏文件、共享映射、文件锁及 inotify。准备 CUDA 开发工具和驱动库、C 编译器、CMake、libatomic、Python 3.10、支持 CUDA 的 PyTorch 和 torchvision。117 使用 PyTorch 2.7.1、torchvision 0.22.1 和单张 RTX 2060。
 
 ```sh
-git clone --branch v0.3.41 --depth 1 https://github.com/array2d/kvspace.git ../kvspace
+git clone https://github.com/array2d/kvspace.git ../kvspace
+git -C ../kvspace checkout --detach 40e89790a97bd33f1bc27b651aeddf279a72fb14
 git clone https://github.com/array2d/deepx-heap-cuda.git ../deepx-heap-cuda
 bash ../kvspace/ci/deps.sh
 make build device

@@ -373,7 +373,7 @@ def verify(reference, recovered):
         settings = scalars(control, "/configuration/")
         total = settings["epochs"] * settings["batches_per_epoch"]
         assert settings["learning_rate"] == 0.04
-        assert control.get("/configuration/learning_rate")[24:] == b"\x01\x07\x00float64"
+        assert control.xvalue("/configuration/learning_rate").get_attr(kvspace.LANGTYPE) == b"float64"
         with connect(reference / "checkpoint") as archive:
             original = read_state(archive, "training")
         assert original["parameter.heads.head.weight"].count_nonzero()

@@ -26,19 +26,25 @@ def decode_langtype(text, length):
     return shape, dtype
 
 
+def _host_tensor(body, kind):
+    shape, dtype = decode_langtype(kind.decode(), len(body))
+    return torch.frombuffer(body, dtype=dtype).view(shape)
+
+
 def _value(space, path):
-    buffer, kind = kvspace.value_buffer(space, path)
-    shape, dtype = decode_langtype(kind, len(buffer))
-    return torch.frombuffer(buffer, dtype=dtype).view(shape)
+    value = kvspace.inline_value(space, path)
+    return _host_tensor(value.body, value.get_attr(kvspace.LANGTYPE))
 
 
 def allocate_tensor(space, path, shape, dtype):
-    kvspace.allocate_value(space, path, dtype.itemsize * math.prod(shape), encode_langtype(shape, dtype))
+    if not space.initializing:
+        raise RuntimeError("allocation requires initialization")
+    return space.allocate(path, dtype.itemsize * math.prod(shape), {kvspace.LANGTYPE: encode_langtype(shape, dtype)})
 
 
 def write_tensor(space, path, value):
-    allocate_tensor(space, path, value.shape, value.dtype)
-    _value(space, path).copy_(value.detach())
+    target = allocate_tensor(space, path, value.shape, value.dtype)
+    torch.frombuffer(target.body, dtype=value.dtype).view(value.shape).copy_(value.detach())
 
 
 def scalars(space, directory):
@@ -46,11 +52,7 @@ def scalars(space, directory):
 
 
 def _host_views(layout):
-    views = {}
-    for name, (mapping, offset, length, kind) in layout.items():
-        shape, dtype = decode_langtype(kind, length)
-        views[name] = torch.frombuffer(mapping, dtype=dtype, count=math.prod(shape), offset=offset).view(shape)
-    return views
+    return {name: _host_tensor(body, kind) for name, (body, kind) in layout.items()}
 
 
 def _read_slot(space, role, slot, names=None):
@@ -213,7 +215,7 @@ class TrainingDeviceWriter:
 
     def refresh(self):
         with kvspace.connect(self.directory) as space:
-            handle = space.get(self.identity)
+            handle = bytes(space.xvalue(self.identity).body)
             if handle == self.handle:
                 return False
             self.weights = [_map_device_slot(space, "model", slot, True) for slot in range(2)]

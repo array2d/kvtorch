@@ -22,8 +22,9 @@ _store.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int]
 _store.restype = None
 _linux = ctypes.CDLL("libc.so.6", use_errno=True)
 IN_CLOSE_WRITE = 8
-DEVICE_MEMORY = 3
-HANDLE_TYPE = b"\x01\x09\x00[96]uint8"
+LANGTYPE = 1
+TENSOR_TYPE = 3
+HANDLE_TYPE = b"[96]uint8"
 
 
 def _guard(path, flags):
@@ -73,67 +74,27 @@ def connect(directory, create=False):
         _connections.reset(token)
 
 
-def value_offset(space, path):
-    offset = ctypes.c_uint64()
-    status = kvspace._L().kvspaceResolveOffset(space._kv, *kvspace.key_arguments(path), ctypes.byref(offset))
-    if status:
-        raise OSError(-status, path)
-    return offset.value
-
-
-def value_layout(space, path):
-    offset = value_offset(space, path)
-    address = space._address(offset)
-    length = ctypes.c_uint64.from_address(address).value
-    attributes = ctypes.c_uint16.from_address(address + 8).value
-    attribute = ctypes.string_at(address + kvspace.HEAD_LENGTH + length, attributes)
-    if ctypes.c_uint8.from_address(address + 10).value or attribute[:3] != b"\x01" + (attributes - 3).to_bytes(2, "little"):
+def inline_value(space, path):
+    value = space.xvalue(path)
+    if value.storage != kvspace.KVSPACE_STORAGE_INLINE:
         raise ValueError(path)
-    return offset + kvspace.HEAD_LENGTH, length, attribute[3:].decode()
-
-
-def value_buffer(space, path):
-    offset, length, kind = value_layout(space, path)
-    buffer = (ctypes.c_ubyte * length).from_address(space._address(offset))
-    return buffer, kind
-
-
-def allocate_value(space, path, length, kind):
-    if not space.initializing:
-        raise RuntimeError("allocation requires initialization")
-    attribute = b"\x01" + len(kind).to_bytes(2, "little") + kind
-    offset = ctypes.c_uint64()
-    status = kvspace._L().kvspaceRealloc(space._kv, *kvspace.key_arguments(path), length, len(attribute),
-                                         ctypes.byref(offset))
-    if status:
-        raise OSError(-status, path)
-    ctypes.memmove(space._address(offset.value) + kvspace.HEAD_LENGTH + length, attribute, len(attribute))
-
-
-class _SlotMapping(mmap.mmap):
-    pass
+    return value
 
 
 def map_slot(space, role, slot, access, names=None):
     root = f"/{role}/slot/{slot}/"
     fields = space.list(root) if names is None else names
-    layouts = {name: value_layout(space, root + name) for name in fields}
-    start = min(offset for offset, _, _ in layouts.values())
-    start -= start % mmap.ALLOCATIONGRANULARITY
-    end = max(offset + length for offset, length, _ in layouts.values())
-    with open(space.directory / "space.values.body", "r+b") as body:
-        mapping = _SlotMapping(body.fileno(), end - start, access=access, offset=start)
-    if access == mmap.ACCESS_COPY:
-        mapping.guard = pin(space.directory, role, slot)
-    return {name: (mapping, offset - start, length, kind) for name, (offset, length, kind) in layouts.items()}
+    values = {name: inline_value(space, root + name) for name in fields}
+    guard = pin(space.directory, role, slot) if access == mmap.ACCESS_COPY else None
+    bodies = space.map_bodies(values, access, guard)
+    return {name: (body, values[name].get_attr(LANGTYPE)) for name, body in bodies.items()}
 
 
 def _counter(space, path):
-    offset, length, kind = value_layout(space, path)
-    address = space._address(offset)
-    if kind != "uint64" or length != 8 or address % 8:
+    value = inline_value(space, path)
+    if value.get_attr(LANGTYPE) != b"uint64" or value.body_length != 8 or value.body_address % 8:
         raise ValueError(path)
-    return address
+    return value.body_address
 
 
 def load_counter(space, path):
@@ -269,25 +230,22 @@ def device_root(group, slot):
 
 def reserve_device_field(space, group, name, offset, length, kind):
     handle = DeviceHandle(offset=offset, length=length)
-    attribute = HANDLE_TYPE + b"\x03" + len(kind).to_bytes(2, "little") + kind
+    attributes = {LANGTYPE: HANDLE_TYPE, TENSOR_TYPE: kind}
     for slot in range(2):
-        space.set(device_root(group, slot) + name, bytes(handle), attribute, DEVICE_MEMORY)
+        path = device_root(group, slot) + name
+        value = space.allocate(path, ctypes.sizeof(handle), attributes, kvspace.KVSPACE_STORAGE_DEVICE_MEMORY)
+        value.body[:] = memoryview(handle).cast("B")
 
 
 def device_layout(space, group, slot, names=None):
     root = device_root(group, slot)
     fields = {}
     for name in space.list(root) if names is None else names:
-        raw = space.get(root + name)
-        handle = DeviceHandle.from_buffer_copy(raw, kvspace.HEAD_LENGTH)
-        attribute = raw[kvspace.HEAD_LENGTH + ctypes.sizeof(handle):]
-        prefix = HANDLE_TYPE + b"\x03"
-        if raw[10] != DEVICE_MEMORY or not attribute.startswith(prefix):
+        value = space.xvalue(root + name)
+        if (value.storage != kvspace.KVSPACE_STORAGE_DEVICE_MEMORY or value.get_attr(LANGTYPE) != HANDLE_TYPE
+                or value.body_length != ctypes.sizeof(DeviceHandle)):
             raise ValueError(root + name)
-        kind = attribute[len(prefix) + 2:]
-        if int.from_bytes(attribute[len(prefix):len(prefix) + 2], "little") != len(kind):
-            raise ValueError(root + name)
-        fields[name] = handle, kind.decode()
+        fields[name] = DeviceHandle.from_buffer_copy(value.body), value.get_attr(TENSOR_TYPE).decode()
     return fields
 
 
@@ -295,7 +253,6 @@ def publish_device_handles(directory, layouts, handles):
     with connect(directory) as space:
         for (group, slot), handle in handles.items():
             for name, (field, _) in layouts[group, slot].items():
-                address = space._address(value_offset(space, device_root(group, slot) + name))
                 handle.offset, handle.length = field.offset, field.length
-                ctypes.memmove(address + kvspace.HEAD_LENGTH, ctypes.byref(handle), ctypes.sizeof(handle))
+                space.xvalue(device_root(group, slot) + name).body[:] = memoryview(handle).cast("B")
         store_counter(space, "/device/ready", 1)
