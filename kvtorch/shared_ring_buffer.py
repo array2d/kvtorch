@@ -1,27 +1,32 @@
 import torch
 
-from kvtorch.host_tensor_mapping import allocate_tensor, borrowed_tensor, copy_fields
-from kvtorch.shared_watch import load_counter, store_counter
+from kvtorch.host_tensor_mapping import _read_slot, _value, write_tensor
+from kvtorch.published_record import _publish, published_number, reserve_slots
+from kvtorch.shared_space import connect, exclusive
+from kvtorch.shared_watch import load_counter, watch_reach
 
 
-def reserve_ring(space, name, capacity, fields):
-    allocate_tensor(space, f"/{name}/written", (), torch.uint64).zero_()
-    for slot in range(capacity):
-        for field, value in fields.items():
-            allocate_tensor(space, f"/{name}/slot/{slot}/{field}", value.shape, value.dtype)
+def _capacity(space):
+    return _value(space, "/configuration/ring_capacity").item()
 
 
-def write_ring(space, name, capacity, number, fields, consumed):
-    path = f"/{name}/written"
-    if number != load_counter(space, path) + 1 or number > consumed + capacity:
+def reserve_ring(space, name, fields, consumed=0):
+    write_tensor(space, f"/{name}/written", torch.tensor(consumed, dtype=torch.uint64))
+    reserve_slots(space, name, _capacity(space), fields)
+
+
+def write_ring(directory, name, number, fields):
+    with exclusive(directory, name + ".publish"):
+        counter = f"/{name}/written"
+        with connect(directory) as space:
+            if number != load_counter(space, counter) + 1:
+                raise ValueError((name, number))
+            capacity = _capacity(space)
+        watch_reach(directory, "/training/published", number - capacity)
+        _publish(directory, name, number % capacity, counter, number, fields)
+
+
+def read_ring(space, name, number, fields):
+    if not published_number(space, "training") < number <= load_counter(space, f"/{name}/written"):
         raise ValueError((name, number))
-    copy_fields(space, f"/{name}/slot/{number % capacity}/", fields)
-    store_counter(space, path, number)
-
-
-def read_ring(space, name, capacity, number, fields):
-    written = load_counter(space, f"/{name}/written")
-    if not written - capacity < number <= written or number < 1:
-        raise ValueError((name, number))
-    root = f"/{name}/slot/{number % capacity}/"
-    return {field: borrowed_tensor(space, root + field) for field in fields}
+    return _read_slot(space, name, number % _capacity(space), fields)

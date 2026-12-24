@@ -6,7 +6,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from kvtorch.host_tensor_mapping import scalars
 from kvtorch.shared_ring_buffer import write_ring
 from kvtorch.shared_space import connect, exclusive
-from kvtorch.shared_watch import load_counter, notify, watch_reach
+from kvtorch.shared_watch import load_counter
 
 
 def load(directory):
@@ -14,8 +14,6 @@ def load(directory):
         settings = scalars(space, "/configuration/")
         model = scalars(space, "/model/")
         begin = load_counter(space, "/dataloader/written")
-        notify(space, "/dataloader/written")
-    capacity = settings["ring_capacity"]
     batch = settings["local_batch"] * settings["processes"]
     size = batch * settings["batches_per_epoch"]
     generator = torch.Generator().manual_seed(settings["seed"])
@@ -31,10 +29,7 @@ def load(directory):
             number = epoch * len(batches) + index
             if number <= begin:
                 continue
-            consumed = watch_reach(directory, "/training/published", number - capacity)
-            with connect(directory) as space:
-                write_ring(space, "dataloader", capacity, number,
-                           dict(sample=sample, image=image, target=target), consumed)
+            write_ring(directory, "dataloader", number, dict(sample=sample, image=image, target=target))
 
 
 if __name__ == "__main__":

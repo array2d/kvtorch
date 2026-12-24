@@ -4,18 +4,18 @@
 
 ## 启动
 
-在仓库根目录完成 [构建](../../README.md#构建与验证) 后执行。下例用两个训练进程共享一张显卡。两张显卡时将最后一个参数 `gloo` 换成 `nccl`，并让两个训练进程都能看到这两张卡。
+在仓库根目录完成 [构建](../../README.md#构建与验证) 后执行。下例用两个训练进程共享一张显卡。共享设备使用 Gloo。两张显卡时去掉初始化命令中的 `--shared-device`，各进程按本地编号绑定显卡，使用 NVIDIA 集合通信库（NCCL）。需要编译或混合精度时，在初始化命令添加 `--compiled` 或 `--mixed-precision`。
 
 ```sh
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
 export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py"
 export OMP_NUM_THREADS=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
 run=$(mktemp -d)/training
-python3 -m tutorial.1-ddp-vit.initializer "$run" 2
+python3 -m tutorial.1-ddp-vit.initializer "$run" --processes 2 --shared-device
 python3 -m tutorial.1-ddp-vit.dataloader "$run" &
 python3 -m tutorial.1-ddp-vit.reinforcement_learning "$run" &
 python3 -m tutorial.1-ddp-vit.checkpoint "$run" &
-python3 -m torch.distributed.run --standalone --nproc-per-node=2 -m tutorial.1-ddp-vit.training "$run" gloo
+python3 -m torch.distributed.run --standalone --nproc-per-node=2 -m tutorial.1-ddp-vit.training "$run"
 wait
 ```
 
@@ -29,3 +29,19 @@ wait
 - 检查点从归档当前槽的 `consumed` 之后继续，复制最新完整状态。
 
 每个角色有独立写锁。两个环形缓冲区都以训练提交为槽位释放依据。跨容器运行时，所有角色需要看到同一台机器上的同一运行目录及锁文件。
+
+### 只从归档重建
+
+给初始化进程一个尚未创建的目录和现有归档。进程数和执行方式取自归档。下面的启动命令适用于原来有两个训练进程的任务。
+
+```sh
+restored=$(mktemp -d)/training
+python3 -m tutorial.1-ddp-vit.initializer "$restored" --resume-from "$run/checkpoint"
+python3 -m tutorial.1-ddp-vit.dataloader "$restored" &
+python3 -m tutorial.1-ddp-vit.reinforcement_learning "$restored" &
+python3 -m tutorial.1-ddp-vit.checkpoint "$restored" &
+python3 -m torch.distributed.run --standalone --nproc-per-node=2 -m tutorial.1-ddp-vit.training "$restored"
+wait
+```
+
+新空间保留归档已提交的累积梯度，丢弃尚未消费的预取数据。两个生产者从 `consumed + 1` 重新生成输入。已经完成全部批次的归档不会重复训练。
