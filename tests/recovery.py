@@ -1,0 +1,73 @@
+import argparse
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import kvtorch.training as training
+from kvtorch.storage import connect, progress, snapshot
+
+
+def interrupt_after_commit(space, role, number, fields):
+    original_commit(space, role, number, fields)
+    if number == 5:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+def experiment(directory, processes, backend, interrupt):
+    training.initialize(directory, processes)
+    command = [sys.executable, "-m", "kvtorch.training"]
+    launcher = [sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc-per-node={processes}"]
+    arguments = ["training", str(directory), "--backend", backend]
+    workers = [subprocess.Popen([*command, role, directory]) for role in ("loader", "actor", "checkpoint")]
+    try:
+        if interrupt:
+            failure = subprocess.run([*launcher, __file__, *arguments], capture_output=True, text=True, timeout=150)
+            with connect(directory) as space:
+                if failure.returncode == 0 or progress(space, "training") != 5 or "SIGKILL" not in failure.stderr:
+                    raise RuntimeError(failure.stdout + failure.stderr)
+        subprocess.run([*launcher, "-m", "kvtorch.training", *arguments], check=True, timeout=180)
+        for worker in workers:
+            if worker.wait(timeout=30):
+                raise RuntimeError(worker.args)
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.terminate()
+            worker.wait()
+
+
+def verify(reference, recovered):
+    with connect(reference) as control, connect(recovered) as restarted, connect(recovered / "checkpoint") as archive:
+        count = training.total(training.configuration(control))
+        for space in (control, restarted, archive):
+            if progress(space, "training") != count:
+                raise RuntimeError("incomplete training")
+        for number in range(1, count + 1):
+            for name in training.STATE:
+                path = f"/training/{number}/{name}"
+                if not control.get(path) == restarted.get(path) == archive.get(path):
+                    raise RuntimeError(path)
+        state = snapshot(restarted, "training", 5, training.STATE)
+        if state["accumulated"].item() != 1 or not state["gradient"].count_nonzero():
+            raise RuntimeError("missing accumulated gradient")
+        print(f"PASS: {count * len(training.STATE)} training fields identical after restart and checkpoint")
+
+
+if __name__ == "__main__":
+    if "RANK" in os.environ:
+        original_commit = training.commit
+        training.commit = interrupt_after_commit
+        training.main()
+    else:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--processes", type=int, required=True)
+        parser.add_argument("--backend", required=True)
+        arguments = parser.parse_args()
+        with tempfile.TemporaryDirectory() as temporary:
+            reference, recovered = Path(temporary) / "reference", Path(temporary) / "recovered"
+            experiment(reference, arguments.processes, arguments.backend, False)
+            experiment(recovered, arguments.processes, arguments.backend, True)
+            verify(reference, recovered)
