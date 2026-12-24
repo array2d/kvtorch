@@ -13,7 +13,7 @@ make build
 CUDA_VISIBLE_DEVICES=0,1 make test PROCESSES=2 BACKEND=nccl
 ```
 
-测试先跑连续训练，再在第 5 个微批次发布后强杀 rank 0。此时已经完成两次 AdamW 更新，下一次更新已累积一半梯度。测试重新启动整个训练组，逐字节比较每个微批次的训练记录与异步检查点。成功时打印 `PASS`。测试使用临时目录，结束时自动清理。
+测试先跑连续训练，再在第 5 个微批次发布后强杀 rank 0。此时已经完成两次 AdamW 更新，下一次更新已累积一半梯度。测试重新启动整个训练组，逐字节比较每个微批次的训练记录与异步检查点，并在主机上用完整批次独立计算梯度，核对分布式梯度平均值。成功时打印两行 `PASS`。测试使用临时目录，结束时自动清理。
 
 只有一张显卡时，让两个进程共享同一张卡，使用 Gloo 通信后端。
 
@@ -37,6 +37,27 @@ python3 -m kvtorch.training checkpoint "$run" &
 torchrun --standalone --nproc-per-node=2 -m kvtorch.training training "$run" --backend nccl
 wait
 ```
+
+## 一个 Pod 内启动两个 runcinc 子容器
+
+父 Pod 申请一张显卡，按 [runcinc 的 NVIDIA 运行条件](https://github.com/array2d/runcinc#nvidia-显卡) 准备挂载权限、设备清单和驱动。两个子容器共享父 Pod 的网络，各有独立的进程命名空间和可写层。单卡时两个进程都使用 `cuda:0`，通过回环网络同步梯度。
+
+下面的命令替换上面的 `torchrun` 行。假设父容器中 `/nested/base` 为已安装 PyTorch 和 libatomic 的 Python 根文件系统，`/work` 包含本仓源码、KVSpace 的 `bindings/py` 和 `build`，`run` 为已初始化的绝对路径。两个子容器必须挂载同一运行目录。
+
+```sh
+for rank in 0 1; do
+  runcinc --shim runin --name="rank$rank" --namespace=pid,uts \
+    --rootfs=/nested/base --writable-layer="/nested/rank$rank" \
+    --device=nvidia.com/gpu=0 --volume=/work:/work:ro --volume="$run:/training" \
+    --environment=PYTHONPATH=/work:/work/bindings/py --environment=KVSPACE_LIBRARY=/work/build \
+    --environment=MASTER_ADDR=127.0.0.1 --environment=MASTER_PORT=29500 --environment=GLOO_SOCKET_IFNAME=lo \
+    --environment=RANK="$rank" --environment=WORLD_SIZE=2 --environment=LOCAL_RANK=0 \
+    --environment=OMP_NUM_THREADS=1 --environment=CUBLAS_WORKSPACE_CONFIG=:4096:8 \
+    --- /usr/local/bin/python3 -m kvtorch.training training /training --backend gloo &
+done
+```
+
+在一张 RTX 2060 上，两个 Pod 各运行一个 rank 和一个 Pod 内两个 runcinc 子容器均完成了 32 个微批次、16 次 AdamW 更新。两个部署的 96 个数据字段、128 个采样字段和 320 个训练字段逐字节一致。子容器内 rank 0 在第 5 批提交后被强杀，rank 1 因通信中断退出。重新启动两个子容器后，从第 6 批继续，全部字段与连续训练一致。多卡 NCCL 路径仍待实机验证。
 
 ## 状态与提交
 

@@ -6,6 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import torch
+
 import kvtorch.training as training
 from kvtorch.storage import connect, progress, snapshot
 
@@ -39,9 +41,27 @@ def experiment(directory, processes, backend, interrupt):
             worker.wait()
 
 
+def check_full_batch(space, number, accumulation):
+    previous = snapshot(space, "training", number - 1, ("weight", "gradient", "accumulated"))
+    inputs = snapshot(space, "loader", number, ("context",))["context"]
+    trajectory = snapshot(space, "actor", number, training.TRAJECTORY)
+    weight = previous["weight"].requires_grad_()
+    scores = torch.nn.functional.linear(inputs, weight).log_softmax(1)
+    chosen = scores.gather(1, trajectory["action"][:, None])[:, 0]
+    ratio = (chosen - trajectory["behavior_log_probability"]).exp()
+    loss = -(ratio * trajectory["reward"]).mean() / accumulation
+    gradient = torch.autograd.grad(loss, weight)[0]
+    if previous["accumulated"].item():
+        gradient += previous["gradient"]
+    recorded = snapshot(space, "training", number, ("gradient",))["gradient"]
+    torch.testing.assert_close(recorded, gradient, rtol=1e-5, atol=1e-7)
+    return (recorded - gradient).abs().max().item()
+
+
 def verify(reference, recovered):
     with connect(reference) as control, connect(recovered) as restarted, connect(recovered / "checkpoint") as archive:
-        count = training.total(training.configuration(control))
+        settings = training.configuration(control)
+        count = training.total(settings)
         for space in (control, restarted, archive):
             if progress(space, "training") != count:
                 raise RuntimeError("incomplete training")
@@ -53,6 +73,8 @@ def verify(reference, recovered):
         state = snapshot(restarted, "training", 5, training.STATE)
         if state["accumulated"].item() != 1 or not state["gradient"].count_nonzero():
             raise RuntimeError("missing accumulated gradient")
+        error = max(check_full_batch(restarted, index, settings["accumulation"]) for index in range(1, count + 1))
+        print(f"PASS: {count} full-batch gradients, maximum absolute error {error:.3g}")
         print(f"PASS: {count * len(training.STATE)} training fields identical after restart and checkpoint")
 
 
