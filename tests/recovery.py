@@ -12,6 +12,40 @@ import kvtorch.training as training
 from kvtorch.storage import connect, progress, snapshot
 
 
+def documented_paths(count):
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    tree = readme.split("## KVTree\n", 1)[1].split("```text\n/\n", 1)[1].split("```", 1)[0]
+    parents = []
+    for line in tree.splitlines():
+        prefix, name = line.split("── ")
+        depth = len(prefix) // 4
+        parents[depth:] = [name]
+        path = "/" + "".join(parents)
+        if "{number}" in path:
+            for number in range(count + 1):
+                yield path.format(number=number)
+        else:
+            yield path
+
+
+def stored_paths(space, directory="/"):
+    for name in space.list(directory):
+        path = directory + name
+        yield path
+        if name.endswith("/"):
+            yield from stored_paths(space, path)
+
+
+def check_tree(directory):
+    with connect(directory) as space, connect(directory / "checkpoint") as archive:
+        expected = set(documented_paths(training.total(training.configuration(space))))
+        checkpoint = {path for path in expected if path.startswith(("/configuration/", "/training/"))}
+        for store, paths in ((space, expected), (archive, checkpoint)):
+            difference = set(stored_paths(store)) ^ paths
+            if difference:
+                raise AssertionError(f"README KVTree differs at {sorted(difference)}")
+
+
 def interrupt_after_commit(space, role, number, fields):
     original_commit(space, role, number, fields)
     if number == 5:
@@ -20,6 +54,7 @@ def interrupt_after_commit(space, role, number, fields):
 
 def experiment(directory, processes, backend, interrupt):
     training.initialize(directory, processes)
+    check_tree(directory)
     command = [sys.executable, "-m", "kvtorch.training"]
     launcher = [sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc-per-node={processes}"]
     arguments = ["training", str(directory), "--backend", backend]
