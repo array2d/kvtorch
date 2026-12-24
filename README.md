@@ -1,76 +1,104 @@
 # kvtorch
 
-把 PyTorch 的训练状态放进 KVSpace，并按单一职能把训练系统拆成相互独立、可独立重启的程序。
+kvtorch 将 PyTorch 张量和训练进度存入 [KVSpace](https://github.com/array2d/kvspace)。数据加载、强化学习采样、训练组和检查点各自拥有写入路径，可以独立启停。四个角色通过 KVTree 交接数据，训练组内部用 PyTorch 的分布式数据并行机制同步梯度。
 
-`kvtorch` 本身尽可能小，只解决四件事：TENSOR 映射、状态绑定、显存共享、完整发布与恢复。
-训练循环、数据加载、强化学习、检查点策略全部留给各自独立的仓库。
+## KVTree
 
-## 设计原则
-
-**数据拥有独立于程序的生命周期，程序按单一职能对数据进行计算和变换。**
-
-传统训练框架以训练进程为中心；kvtorch 把训练系统组织成一组围绕 KVSpace 协作的独立程序：
+运行目录下的 `space` 是共享训练空间。下图列出 [视觉 Transformer 教程](tutorial/1-ddp-vit/) 的完整路径。`{name}` 是 PyTorch 参数全名，例如 `heads.head.weight`，点号属于键名。`{slot}` 是从 0 开始的槽号。每次改动路径或含义都要同步更新本节，`make test` 会逐项比对两棵实际创建的树。
 
 ```text
-                  KVSpace
-                     │
-       ┌─────────┬───┴─────┬──────────────┐
-       │         │         │              │
-  dataloader  training  reinforcement  checkpoint
-       │        │        learning          │
-    独立repo   独立repo    独立repo       独立repo
-    独立进程   独立进程    独立进程        独立进程
+/
+├── configuration/
+│   ├── accumulation
+│   ├── batches_per_epoch
+│   ├── epochs
+│   ├── learning_rate
+│   ├── local_batch
+│   ├── processes
+│   ├── ring_capacity
+│   └── seed
+├── control/
+│   └── paused
+├── model/
+│   ├── hidden_dim
+│   ├── image_size
+│   ├── mlp_dim
+│   ├── num_classes
+│   ├── num_heads
+│   ├── num_layers
+│   └── patch_size
+├── dataloader/
+│   ├── written
+│   └── slot/
+│       └── {slot}/
+│           ├── image
+│           ├── sample
+│           └── target
+├── reinforcement_learning/
+│   ├── written
+│   └── slot/
+│       └── {slot}/
+│           ├── action
+│           ├── behavior_log_probability
+│           ├── policy_step
+│           └── reward
+└── training/
+    ├── published
+    └── slot/
+        └── {slot}/
+            ├── accumulated
+            ├── consumed
+            ├── epoch
+            ├── gradient.{name}
+            ├── gradient_present.{name}
+            ├── learning_rate.0
+            ├── loss
+            ├── optimizer.{name}.exp_avg
+            ├── optimizer.{name}.exp_avg_sq
+            ├── optimizer.{name}.step
+            ├── parameter.{name}
+            ├── reward
+            └── step
 ```
 
-五条高级规则：
+### 写入权与恢复
 
-1. 一个逻辑对象只有一个写入所有者，其他进程只读取和引用。
-2. 跨进程共享的关键状态全部进入 KVSpace；进程私有内存只保存可重新构建的工作状态。
-3. 各 repo 之间没有源码依赖，只通过 KVTree 路径、数据类型、读写规则和发布顺序建立契约。
-4. 每个进程独立启动、退出、恢复；分布式训练组整体作为一个恢复单元。
-5. 进程数量由资源需求决定，四类职能可以分别拥有任意数量进程，也允许某类缺席。
+- **初始化**一次写入 `/model` 和 `/configuration`。XValue 的 `body` 存原始张量字节，`attr.langtype` 记录形状与元素类型。学习率及 AdamW 参数组的 `learning_rate.0` 使用 `float64`，维度、周期和种子使用 `int64`。各进程按存储类型读取标量。
+- **数据加载**独占 `/dataloader`。第 n 个微批次写入 `n % ring_capacity` 号槽，写完才发布 `written`。默认容量为 4。生产者最多比训练组领先 4 批。
+- **强化学习采样**独占 `/reinforcement_learning`。第 n 批使用第 n 批图像与训练组第 n−1 批提交的权重，保存动作、逐样本奖励、行为策略对数概率及更新步数。采样随机流由种子和批次编号确定。
+- **训练组**在各 rank 上使用不同的样本分区。同步梯度后，只有 rank 0 写入 `/training`。训练状态始终只有两个槽。读者在连接锁内读取 `published % 2` 号槽，写者完整填好另一槽后再原子更新 `published`。这次发布同时确认两条输入队列的消费位置。
+- **检查点**在独立的 `checkpoint/space` 中保留 `/configuration/`、`/model/` 和 `/training/` 三个分支。它读取最新完整快照，可以跳过中间批次。归档空间的 `published` 统计本地提交次数，当前槽的 `consumed` 标明实际训练批次。训练组重启使用运行空间，检查点进程可以离线再追赶。
 
-## 0-copy 原则
+例如，第 5 批已发布时，读者只读槽 1。此时 AdamW 已更新两次，`accumulated` 为 1。第 6 批写入槽 0 期间被强杀，重启仍从槽 1 恢复权重、两个矩、学习率与已累积的梯度。若第 6 批已经发布，重启加载槽 0 并从第 7 批开始。`gradient_present` 记录提交时梯度是否存在，`accumulated` 为零时历史梯度不参与下轮累积。
 
-KVSpace 是 malloc 库，读写必须 **0-copy**：数据只有一份，XValue 的 body 就是张量的字节，
-映射出来的张量视图直接指向共享内存。
+### 映射与等待
 
-- 写：`allocate_tensor(space, path, shape, dtype)` 用 `kvspaceRealloc` 拿到 body 偏移，只写值头和
-  langtype，返回直接映射到共享内存的张量视图；写入内容时用 `view.copy_(value)`，不经过中间字节缓冲。
-- 读：`borrowed_tensor(space, path)` 返回借用视图，不拷贝。只在明确需要跨空间复制时
-  （例如 checkpoint 归档）才复制到目标。
-- 禁止：`space.set(b"\x00" * nbytes, ...)` 这类先构造整块字节的写法，以及读取路径上的无谓 `.clone()`。
+主机张量直接借用 KVSpace 值体，视图只在 `connect` 范围内有效。初始化之后不再扩容、删除或搬移任何槽位。跨空间归档直接从源视图写入目标。当前训练示例仍需在显存与主机之间传输张量。
 
-## 长生命周期原则
+`watch_reach` 先检查对齐的 `uint64` 计数器。需要等待时，它单独映射计数器所在的共享页，释放连接锁后用 Linux futex 等待。写者以 `store_counter` 发布并唤醒所有等待者。生产者重启时重新通知，覆盖进程在发布与唤醒之间退出的情况。`/control/paused` 为 1 时训练暂停，控制进程用同一接口写 0 恢复。
 
-KVSpace 只保存生命周期较长的状态：**权重、梯度、优化器参数**，以及少量进度标量。
-激活值、每个微批次的输入图像、动作、奖励不按历史保存。逐批数据进入固定容量的
-ring buffer，生产者写槽位 `number % capacity`，消费者读同一槽位，容量满时生产者等待消费者释放。
+## 构建与验证
 
-## watch 机制
+在 Linux x86-64 或 AArch64 上准备 C 编译器、CMake、libatomic、Python 3.10 及配套的 PyTorch 和 torchvision。验证环境为 Linux x86-64、PyTorch 2.7.1、torchvision 0.22.1。运行目录所在文件系统需支持稀疏文件和共享映射。
 
-等待某个 key 的 body 达到目标状态：达到就立即返回，否则保持等待，不做固定间隔轮询。
+```sh
+git clone --branch v0.3.41 --depth 1 https://github.com/array2d/kvspace.git ../kvspace
+bash ../kvspace/ci/deps.sh
+make build
+```
 
-- `watch_reach(directory, path, target)`：watch 一个 `uint64` 标量 body（如 `/training/published`、
-  `/dataloader/written`、`/dataloader/consumed`），体值 `>= target` 时立即返回该值。
-- 实现：先在 `connect` 的锁内解析地址并原子读一次；未达标则释放锁后对 body 地址做
-  `FUTEX_WAIT`（带 100 ms 超时兜底），写者 `store_counter` 提交后用 `FUTEX_WAKE` 唤醒。
-- 约束：body 必须是 8 字节对齐的 `uint64` 标量；等待期间不持有 `access` 锁，写者才能推进。
-- 典型用法：`watch_reach(directory, "/training/published", number)` 等训练发布，
-  `watch_reach(directory, "/dataloader/consumed", number - capacity)` 等 ring buffer 腾出槽位。
+两张显卡各运行一个训练进程，使用 NVIDIA 集合通信库（NCCL）。
 
-## 模块
+```sh
+CUDA_VISIBLE_DEVICES=0,1 make test BACKEND=nccl PROCESSES=2
+```
 
-| 模块 | 职责 |
-|---|---|
-| `shared_space.py` | 连接 KVSpace、单写者文件锁 |
-| `host_tensor_mapping.py` | 主机张量 0-copy 映射、0-copy 分配、langtype 编码 |
-| `device_tensor_mapping.py` | 显存句柄共享（storage=3，经 deepx-heap-cuda） |
-| `published_record.py` | 固定路径的单份长生命周期状态、原子 `published` 发布 |
-| `shared_ring_buffer.py` | 固定容量 ring buffer，逐批短生命周期数据的轮转读写 |
-| `shared_watch.py` | watch body 达到目标状态（futex 等待、写者唤醒） |
-| `training_state_binding.py` | 参数、梯度、优化器状态到固定路径的绑定 |
+一张显卡共享给两个训练进程，使用 Gloo。
 
-## 教程
+```sh
+CUDA_VISIBLE_DEVICES=0 make test BACKEND=gloo PROCESSES=2
+```
 
-- `tutorial/1-ddp-vit/`　四类进程独立 repo 的 DDP ViT 最小教程
+测试核对两棵 KVTree、学习率原始属性、参数更新和完整批次梯度。先连续训练，再在第 6 批写入途中和第 8 批发布后分别强杀 rank 0，重启整个训练组，比对两个槽和最终检查点。在单张 RTX 2060 上通过了两进程 Gloo 验证。多卡 NCCL、跨机器共享和断电恢复尚未验证。
+
+[设计讨论与初期实验](https://github.com/array2d/kvtorch/issues/1)

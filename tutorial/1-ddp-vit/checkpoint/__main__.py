@@ -1,41 +1,25 @@
 import sys
-import time
+from pathlib import Path
 
-from kvtorch.host_tensor_mapping import borrowed_tensor
-from kvtorch.published_record import commit_state, published_number
+from kvtorch.host_tensor_mapping import scalars
+from kvtorch.published_record import commit_state, published_number, snapshot_state
 from kvtorch.shared_space import connect, exclusive
 from kvtorch.shared_watch import watch_reach
 
-CONFIGURATION = ("channels", "patch", "image", "tokens", "features", "heads", "hidden", "layers",
-                 "actions", "processes", "local_batch", "accumulation", "batches_per_epoch",
-                 "epochs", "learning_rate", "seed")
 
-
-def configuration(space):
-    return {name: int(borrowed_tensor(space, "/configuration/" + name).item()) for name in CONFIGURATION}
-
-
-def wait_training(directory, number):
-    watch_reach(directory, "/training/published", number)
-
-
-def main():
-    directory = sys.argv[1]
-    archive = directory + "/checkpoint"
-    with exclusive(directory, "checkpoint"):
-        with connect(directory) as source:
-            settings = configuration(source)
-            names = sorted(name for name in source.list("/training/") if name != "published")
-            total = settings["epochs"] * settings["batches_per_epoch"]
-        with connect(archive, create=True) as target:
-            begin = published_number(target, "training")
-        for number in range(begin + 1, total + 1):
-            wait_training(directory, number)
-            with connect(directory) as source:
-                fields = {name: borrowed_tensor(source, f"/training/{name}").clone() for name in names}
-            with connect(archive) as target:
-                commit_state(target, "training", number, fields)
+def checkpoint(directory):
+    archive = directory / "checkpoint"
+    with connect(archive) as target:
+        settings = scalars(target, "/configuration/")
+        consumed = snapshot_state(target, "training")["consumed"].item()
+    while consumed < settings["epochs"] * settings["batches_per_epoch"]:
+        watch_reach(directory, "/training/published", consumed + 1)
+        with connect(directory) as source, connect(archive) as target:
+            fields = snapshot_state(source, "training")
+            commit_state(target, "training", published_number(target, "training") + 1, fields)
+            consumed = fields["consumed"].item()
 
 
 if __name__ == "__main__":
-    main()
+    with exclusive(sys.argv[1], "checkpoint"):
+        checkpoint(Path(sys.argv[1]))

@@ -1,75 +1,42 @@
 import sys
-import time
 
 import torch
+from torchvision.models.vision_transformer import VisionTransformer
 
-from kvtorch.host_tensor_mapping import borrowed_tensor
-from kvtorch.published_record import published_number
+from kvtorch.host_tensor_mapping import scalars
+from kvtorch.published_record import snapshot_state
 from kvtorch.shared_ring_buffer import read_ring, write_ring
 from kvtorch.shared_space import connect, exclusive
-from kvtorch.shared_watch import watch_reach
-from model_loader import load_model_builder
-
-CONFIGURATION = ("channels", "patch", "image", "tokens", "features", "heads", "hidden", "layers",
-                 "actions", "processes", "local_batch", "accumulation", "batches_per_epoch",
-                 "epochs", "learning_rate", "seed")
-RING_CAPACITY = 4
+from kvtorch.shared_watch import load_counter, notify, watch_reach
 
 
-def configuration(space):
-    return {name: int(borrowed_tensor(space, "/configuration/" + name).item()) for name in CONFIGURATION}
-
-
-def wait_published(directory, role, number):
-    watch_reach(directory, f"/{role}/published", number)
-
-
-def wait_ring(directory, name, number):
-    watch_reach(directory, f"/{name}/written", number)
-
-
-def wait_for_ring_space(directory, name, number):
-    watch_reach(directory, f"/{name}/consumed", number - RING_CAPACITY)
-
-
-def sample(directory, settings, begin, builder):
-    model = builder(settings)
-    names = [name for name, _ in model.named_parameters()]
+@torch.no_grad()
+def sample(directory):
+    with connect(directory) as space:
+        settings = scalars(space, "/configuration/")
+        architecture = scalars(space, "/model/")
+        begin = load_counter(space, "/reinforcement_learning/written")
+        notify(space, "/reinforcement_learning/written")
+    model = VisionTransformer(**architecture)
+    capacity = settings["ring_capacity"]
     total = settings["epochs"] * settings["batches_per_epoch"]
     for number in range(begin + 1, total + 1):
-        wait_ring(directory, "dataloader", number)
-        wait_published(directory, "training", number - 1)
+        watch_reach(directory, "/dataloader/written", number)
+        consumed = watch_reach(directory, "/training/published", number - 1)
         with connect(directory) as space:
-            batch = read_ring(space, "dataloader", RING_CAPACITY, number, ("image", "target"))
-            state = {key: borrowed_tensor(space, f"/training/{key}")
-                     for key in [f"parameter.{name}" for name in names] + ["step"]}
-            with torch.no_grad():
-                for name, parameter in model.named_parameters():
-                    parameter.copy_(state[f"parameter.{name}"])
-                probabilities = model(batch["image"]).log_softmax(1)
-                generator = torch.Generator().manual_seed(settings["seed"] + number)
-                chosen = torch.multinomial(probabilities.exp(), 1, generator=generator)
-                action = chosen[:, 0]
-                reward = (action == batch["target"]).float() * 2 - 1
-                behavior_log_probability = probabilities.gather(1, chosen)[:, 0]
-                policy_step = state["step"].long()
-        wait_for_ring_space(directory, "reinforcement_learning", number)
-        with connect(directory) as space:
-            write_ring(space, "reinforcement_learning", RING_CAPACITY, number, dict(
-                action=action, reward=reward,
-                behavior_log_probability=behavior_log_probability,
-                policy_step=policy_step))
-
-
-def main():
-    directory = sys.argv[1]
-    builder = load_model_builder()
-    with exclusive(directory, "reinforcement_learning"):
-        with connect(directory) as space:
-            settings = configuration(space)
-            begin = int(borrowed_tensor(space, "/reinforcement_learning/written").item())
-        sample(directory, settings, begin, builder)
+            batch = read_ring(space, "dataloader", capacity, number, ("image", "target"))
+            state = snapshot_state(space, "training")
+            parameters = {name: state[f"parameter.{name}"] for name, _ in model.named_parameters()}
+            probabilities = torch.func.functional_call(model, parameters, batch["image"]).log_softmax(1)
+            generator = torch.Generator().manual_seed(settings["seed"] + number)
+            chosen = torch.multinomial(probabilities.exp(), 1, generator=generator)
+            action = chosen[:, 0]
+            write_ring(space, "reinforcement_learning", capacity, number, dict(
+                action=action, reward=(action == batch["target"]).float() * 2 - 1,
+                behavior_log_probability=probabilities.gather(1, chosen)[:, 0],
+                policy_step=state["step"]), consumed)
 
 
 if __name__ == "__main__":
-    main()
+    with exclusive(sys.argv[1], "reinforcement_learning"):
+        sample(sys.argv[1])

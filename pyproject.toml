@@ -11,3 +11,6 @@ dependencies = ["torch", "kvspace"]
 
 [tool.setuptools.packages.find]
 include = ["kvtorch*"]
+
+[project.optional-dependencies]
+tutorial = ["torchvision"]

@@ -9,24 +9,21 @@ kvspace.configure(os.environ["KVSPACE_LIBRARY"])
 
 
 @contextmanager
-def exclusive(directory, role):
-    guard = open(Path(directory) / (role + ".lock"), "a")
-    try:
-        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+def lock(path, flags):
+    with open(path, "a") as guard:
+        fcntl.flock(guard, flags)
         yield
-    finally:
-        guard.close()
+
+
+def exclusive(directory, role):
+    return lock(Path(directory) / (role + ".lock"), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @contextmanager
 def connect(directory, create=False):
-    directory = Path(directory)
+    directory = Path(directory).resolve()
     if create:
-        directory.mkdir(parents=True, exist_ok=True)
-    guard = open(directory / "access", "a")
-    try:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        directory.mkdir()
+    with lock(directory / "access", fcntl.LOCK_EX):
         with kvspace.KVSpace(f"shm://{directory}/space") as space:
             yield space
-    finally:
-        guard.close()
