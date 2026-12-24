@@ -138,6 +138,13 @@ gradient = open_tensor(directory, "gradient.heads.head.weight")
 
 **零复制范围是注册张量的显存发布和读取。** 训练计算直接落到注册显存，读取方直接映射相同的物理页。只有检查点进程负责把训练快照从显存归档到主机。持有进程启动时从归档恢复显存。输入传输、采样结果回传、混合精度溢出判断和分布式通信仍有数据移动。当前注册优化器限定本教程的稠密、单参数组 AdamW，所有参数每批都参与计算。
 
+## 教程
+
+- [1-ddp-vit](tutorial/1-ddp-vit/)：DDP 视觉 Transformer，四类进程独立 repo 的最小教程
+- [2-grpo](tutorial/2-grpo/)：GRPO，组内相对优势与裁剪目标
+- [3-finetune](tutorial/3-finetune/)：微调，监督交叉熵
+- [4-qlora](tutorial/4-qlora/)：QLoRA，冻结基座 + 低秩适配器
+
 ## 构建与验证
 
 使用 Linux 本机文件系统，需支持稀疏文件、共享映射、文件锁及 inotify。准备 CUDA 开发工具和驱动库、C 编译器、CMake、libatomic、Python 3.10、支持 CUDA 的 PyTorch 和 torchvision。117 使用 PyTorch 2.7.1、torchvision 0.22.1 和单张 RTX 2060。
