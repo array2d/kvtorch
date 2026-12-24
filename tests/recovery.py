@@ -136,7 +136,7 @@ def check_device(directory):
 
     torch.cuda.synchronize()
     with connect(directory / "checkpoint") as archive:
-        state = read_state(archive, "training")
+        state = {name: value.clone() for name, value in read_state(archive, "training").items()}
     with connect(directory) as kvspace:
         assert state["consumed"].item() == published_number(kvspace, "training")
         for group in ("model", "gradient"):
