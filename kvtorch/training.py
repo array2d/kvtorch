@@ -193,7 +193,7 @@ def main():
         initialize(directory, arguments.processes)
         return
     writer = role + os.environ["RANK"] if role == "training" else role
-    with exclusive(directory / writer):
+    with exclusive(directory / (writer + ".lock")):
         with connect(directory) as space:
             settings = configuration(space)
             begin = progress(space, role) if role != "checkpoint" else 0
