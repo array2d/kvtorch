@@ -10,7 +10,7 @@ from threading import Event
 import kvspace
 import torch
 
-from kvtorch.host_tensor_mapping import _value, decode_langtype, encode_langtype, value_offset, write_tensor
+from kvtorch.host_tensor_mapping import _value, copy_tensor, decode_langtype, encode_langtype, value_offset, write_tensor
 from kvtorch.published_record import read_state
 from kvtorch.shared_space import connect, exclusive, pin, serialize
 from kvtorch.shared_watch import load_counter, store_counter
@@ -65,6 +65,10 @@ def _root(group, slot):
     return f"/device/{group}/slot/{slot}/"
 
 
+def batch_field(name):
+    return name.startswith("gradient.") or name in ("metrics", "scaler.scale", "scaler._growth_tracker")
+
+
 def reserve_device(space, groups):
     write_tensor(space, "/device/ready", torch.tensor(0, dtype=torch.uint64))
     for group, fields in groups.items():
@@ -111,7 +115,7 @@ def _allocate(owner, release, fields, source):
     views = _views(pointer, fields)
     if source is not None:
         for name, target in views.items():
-            target.copy_(source[name])
+            copy_tensor(name, target, source[name])
     handle = _Handle()
     _check(_library.deepxCudaExport(ctypes.byref(owner), pointer, ctypes.byref(handle)))
     release.callback(_release, _library.deepxCudaRevoke, handle.endpoint, handle.allocation)
@@ -125,9 +129,12 @@ def own_device_storage(directory):
         owner = ctypes.c_void_p()
         release.callback(_release, _library.deepxCudaShutdown, owner)
         with serialize(directory, "device.update"):
+            with connect(Path(directory) / "checkpoint") as archive:
+                state = read_state(archive, "training")
             with connect(directory) as space:
                 store_counter(space, "/device/ready", 0)
-                state = read_state(space, "training")
+                if state["consumed"].item() != load_counter(space, "/training/published"):
+                    raise RuntimeError("device state lost beyond checkpoint, rebuild with --resume-from in a new directory")
                 positions = dict(model=state["step"].item(), gradient=state["consumed"].item())
                 layouts = {(group, slot): _layout(space, group, slot) for group in positions for slot in range(2)}
             handles = {key: _allocate(owner, release, fields, state if positions[key[0]] % 2 == key[1] else None)
@@ -186,10 +193,15 @@ def read_device_state(space, group, names=None):
     return _map(space, group, number % 2, False, names)
 
 
+def read_training_state(space):
+    return {**read_state(space, "training"), **read_device_state(space, "model"),
+            **read_device_state(space, "gradient")}
+
+
 def open_tensor(directory, name):
     torch.cuda.synchronize()
     with connect(directory) as space:
-        group = "gradient" if name.startswith("gradient.") else "model"
+        group = "gradient" if batch_field(name) else "model"
         return read_device_state(space, group, (name,))[name]
 
 

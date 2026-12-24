@@ -93,14 +93,14 @@ def _read_slot(space, role, slot, names=None):
     return _slot(space, role, slot, mmap.ACCESS_COPY, names)
 
 
-def copy_tensor(name, target, value):
+def copy_tensor(name, target, value, non_blocking=False):
     if target.shape != value.shape or target.dtype != value.dtype:
         raise ValueError(name)
-    target.copy_(value.detach())
+    target.copy_(value.detach(), non_blocking=non_blocking)
 
 
-def copy_fields(destination, fields):
+def copy_fields(destination, fields, non_blocking=False):
     if destination.keys() != fields.keys():
         raise ValueError("incomplete state")
     for name, value in fields.items():
-        copy_tensor(name, destination[name], value)
+        copy_tensor(name, destination[name], value, non_blocking)

@@ -1,4 +1,5 @@
 import mmap
+from contextlib import contextmanager
 
 import torch
 
@@ -23,21 +24,29 @@ def published_number(space, name):
     return load_counter(space, f"/{name}/published")
 
 
-def _publish(directory, name, slot, counter, number, fields):
+@contextmanager
+def publishing_slot(directory, name, slot, counter, number):
     with reclaim(directory, name, slot):
         with connect(directory) as space:
             destination = _slot(space, name, slot, mmap.ACCESS_WRITE)
-        copy_fields(destination, fields)
+        yield destination
         with connect(directory) as space:
             store_counter(space, counter, number)
 
 
-def commit_state(directory, name, number, fields):
+@contextmanager
+def publishing_state(directory, name, number):
     with exclusive(directory, name + ".publish"):
         with connect(directory) as space:
             if number != published_number(space, name) + 1:
                 raise ValueError((name, number))
-        _publish(directory, name, number % 2, f"/{name}/published", number, fields)
+        with publishing_slot(directory, name, number % 2, f"/{name}/published", number) as destination:
+            yield destination
+
+
+def commit_state(directory, name, number, fields):
+    with publishing_state(directory, name, number) as destination:
+        copy_fields(destination, fields)
 
 
 def read_state(space, name):

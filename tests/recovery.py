@@ -11,6 +11,7 @@ import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
 from kvtorch import shared_watch
+from kvtorch.device_tensor_mapping import open_tensor, read_device_state, read_training_state
 from kvtorch.host_tensor_mapping import _value, scalars, write_tensor
 from kvtorch.published_record import commit_state, published_number, read_state, reserve_state
 from kvtorch.shared_ring_buffer import read_ring, reserve_ring, write_ring
@@ -132,14 +133,14 @@ def check_binding():
 
 
 def check_device(directory):
-    from kvtorch.device_tensor_mapping import open_tensor, read_device_state
-
     def resources():
         return len(os.listdir("/proc/self/fd")), len(os.listdir("/proc/self/task"))
 
     torch.cuda.synchronize()
+    with connect(directory / "checkpoint") as archive:
+        state = read_state(archive, "training")
     with connect(directory) as space:
-        state = read_state(space, "training")
+        assert state["consumed"].item() == published_number(space, "training")
         for group in ("model", "gradient"):
             for name, value in read_device_state(space, group).items():
                 assert torch.equal(value.cpu(), state[name]), name
@@ -177,26 +178,31 @@ def check_tree(directory):
         settings = scalars(space, "/configuration/")
         capacity = settings["ring_capacity"]
         scaler = torch.amp.GradScaler("cpu", enabled=settings["mixed_precision"])
+        dynamic = {"scale", "_growth_tracker"} & scaler.state_dict().keys()
+        static = scaler.state_dict().keys() - dynamic
         parents, paths = [], set()
         for line in tree.splitlines():
             prefix, name = line.split("── ")
             parents[len(prefix) // 4:] = [name]
             template = "/" + "".join(parents)
-            if template.startswith("/device/") and not settings["device_mapping"]:
-                continue
             count = 2 if template.startswith(("/training/", "/device/")) else capacity
             names = model.state_dict() if "{name}" in template else ("",)
             for slot in range(count):
-                fields = scaler.state_dict() if "{field}" in template else ("",)
-                paths.update(template.format(slot=slot, name=key, field=field) for key in names for field in fields)
+                paths.update(template.format(slot=slot, name=key, dynamic=changing, static=fixed)
+                             for key in names
+                             for changing in (dynamic if "{dynamic}" in template else ("",))
+                             for fixed in (static if "{static}" in template else ("",)))
         assert set(stored_paths(space)) == paths, set(stored_paths(space)) ^ paths
         checkpoint = {key for key in paths if key.startswith(("/configuration/", "/model/", "/training/"))}
+        for key in paths:
+            if key.startswith(("/device/model/slot/", "/device/gradient/slot/")):
+                checkpoint.add("/training/slot/" + key.split("/slot/")[1])
         assert set(stored_paths(archive)) == checkpoint, set(stored_paths(archive)) ^ checkpoint
 
 
 class InterruptedState(dict):
     def items(self):
-        yield "parameter.heads.head.weight", self["parameter.heads.head.weight"]
+        yield "step", self["step"]
         os.kill(os.getpid(), signal.SIGKILL)
 
 
@@ -204,11 +210,10 @@ def interrupt(directory, role, number, fields):
     if sys.argv[4] == "reference" and number == 2:
         with connect(directory) as space:
             store_counter(space, "/control/paused", 0)
-    if sys.argv[4] == "reference" and number == 5 and os.getenv("DEVICE_MAPPING") == "1":
+    if sys.argv[4] == "reference" and number == 5:
         with connect(directory) as space:
             store_counter(space, "/control/paused", 1)
-    if sys.argv[4] == "reference" and number == 32:
-        verify_full_batch(directory, number, fields)
+    assert all(value.device.type == "cpu" and value.ndim == 0 for value in fields.values())
     if sys.argv[4] == "partial" and number == 6:
         fields = InterruptedState(fields)
     commit_state(directory, role, number, fields)
@@ -227,9 +232,7 @@ def check_interruption(directory, point, expected):
         assert state["consumed"].item() == expected
         assert state["accumulated"].item() == expected % 2
         if point == "partial":
-            assert state["gradient.heads.head.weight"].count_nonzero()
-            assert not torch.equal(state["parameter.heads.head.weight"],
-                                   _value(space, "/training/slot/0/parameter.heads.head.weight"))
+            assert _value(space, "/training/slot/0/step").item() == 3
             assert _value(space, "/training/slot/0/consumed").item() == 4
         print(f"PASS {point}: resume at batch {expected + 1}", flush=True)
 
@@ -238,12 +241,12 @@ def verify_full_batch(directory, number, recorded):
     with connect(directory) as space:
         settings = scalars(space, "/configuration/")
         architecture = scalars(space, "/model/")
-        previous = read_state(space, "training")
+        previous = read_training_state(space)
         images = read_ring(space, "dataloader", number, ("image",))["image"]
         actions = read_ring(space, "reinforcement_learning", number,
                             ("action", "reward", "behavior_log_probability"))
     model = VisionTransformer(**architecture)
-    model.load_state_dict({name: previous["parameter." + name] for name, _ in model.named_parameters()})
+    model.load_state_dict({name: previous["parameter." + name].cpu() for name, _ in model.named_parameters()})
     mixed = settings["mixed_precision"]
     scale = previous["scaler.scale"].item() if mixed else 1
     if mixed:
@@ -259,7 +262,7 @@ def verify_full_batch(directory, number, recorded):
         (-(ratio * actions["reward"][selection].to(logits.device)).mean() / settings["accumulation"] * scale).backward()
     for name, parameter in model.named_parameters():
         field = "gradient." + name
-        expected = (parameter.grad.cpu() / partitions + previous[field]) / scale
+        expected = (parameter.grad.cpu() / partitions + previous[field].cpu()) / scale
         torch.testing.assert_close(recorded[field].cpu(), expected, rtol=1e-4, atol=1e-6)
     print("PASS full batch gradient", flush=True)
 
@@ -272,9 +275,6 @@ def experiment(directory, mode, archive=None):
         options.append("--compiled")
     if os.getenv("MIXED_PRECISION") == "1":
         options.append("--mixed-precision")
-    registered = os.getenv("DEVICE_MAPPING") == "1"
-    if registered:
-        options.append("--device-mapping")
     if archive:
         options = ["--resume-from", archive]
     subprocess.run([*command, TUTORIAL + "initializer", directory, *options], check=True)
@@ -289,8 +289,14 @@ def experiment(directory, mode, archive=None):
             raise RuntimeError("device storage failed to start")
         return process
 
-    def start(role):
-        workers.append(subprocess.Popen([*command, TUTORIAL + role, directory]))
+    def start(role, *options):
+        workers.append(subprocess.Popen([*command, TUTORIAL + role, directory, *options]))
+
+    def wait_for_archive():
+        signal.alarm(60)
+        watch_reach(directory / "checkpoint", "/training/published", 1)
+        signal.alarm(0)
+        check_device(directory)
 
     def kill_workers():
         for worker in workers:
@@ -300,39 +306,39 @@ def experiment(directory, mode, archive=None):
         workers.clear()
 
     try:
-        if registered:
-            owner = start_owner()
-            check_device(directory)
+        owner = start_owner()
+        check_device(directory)
         start("dataloader")
         start("reinforcement_learning")
-        start("checkpoint")
         if mode == "interrupted":
-            if registered:
-                check_interruption(directory, "optimizer", 5)
-                check_device(directory)
+            check_interruption(directory, "optimizer", 5)
             check_interruption(directory, "partial", 5)
-            count = 0
-            while True:
-                count = watch_reach(directory / "checkpoint", "/training/published", count + 1)
-                with connect(directory / "checkpoint") as target:
-                    if read_state(target, "training")["consumed"].item() == 5:
-                        break
+            interrupted = subprocess.run([sys.executable, __file__, PROCESSES, BACKEND, directory, "checkpoint"],
+                                         timeout=45)
+            assert interrupted.returncode == -signal.SIGKILL
+            with connect(directory / "checkpoint") as target:
+                assert published_number(target, "training") == 0
+                assert read_state(target, "training")["consumed"].item() == 0
+            print("PASS unfinished checkpoint discarded", flush=True)
+            start("checkpoint", "--interval", "5")
+            wait_for_archive()
             kill_workers()
-            if registered:
-                check_device(directory)
             experiment(directory.parent / "rebuilt", "rebuilt", directory / "checkpoint")
             start("dataloader")
             start("reinforcement_learning")
             check_interruption(directory, "published", 8)
+            with connect(directory / "checkpoint") as target:
+                assert read_state(target, "training")["consumed"].item() == 5
             start("checkpoint")
         launch = [__file__, PROCESSES, BACKEND, directory, mode] if mode == "reference" else ["-m", TUTORIAL + "training", directory]
         training = subprocess.Popen([*LAUNCH, *launch])
         workers.append(training)
-        if registered and mode == "reference":
-            from kvtorch.device_tensor_mapping import open_tensor
+        if mode == "reference":
             signal.alarm(180)
             watch_reach(directory, "/reinforcement_learning/written", 6)
             signal.alarm(0)
+            start("checkpoint", "--interval", "5")
+            wait_for_archive()
             tensor = open_tensor(directory, "parameter.encoder.ln.weight")
             owner.kill()
             owner.wait()
@@ -347,11 +353,16 @@ def experiment(directory, mode, archive=None):
             print("PASS storage restart with live training and sampling processes", flush=True)
         if training.wait(timeout=240):
             raise RuntimeError(training.args)
+        if mode == "rebuilt":
+            with connect(directory / "checkpoint") as target:
+                assert published_number(target, "training") == 0
+                assert read_state(target, "training")["consumed"].item() == 5
+            print("PASS training finished without a checkpoint process", flush=True)
+            start("checkpoint", "--interval", "100")
         for worker in workers:
             if worker.wait(timeout=45):
                 raise RuntimeError(worker.args)
-        if registered:
-            check_device(directory)
+        check_device(directory)
     finally:
         kill_workers()
         if owner is not None:
@@ -365,7 +376,8 @@ def verify(reference, recovered):
         total = settings["epochs"] * settings["batches_per_epoch"]
         assert settings["learning_rate"] == 0.04
         assert control.get("/configuration/learning_rate")[24:] == b"\x01\x07\x00float64"
-        original = read_state(control, "training")
+        with connect(reference / "checkpoint") as archive:
+            original = read_state(archive, "training")
         assert original["parameter.heads.head.weight"].count_nonzero()
         assert original["step"].item() == total // settings["accumulation"]
         assert original["learning_rate.0"].item() == settings["learning_rate"]
@@ -377,13 +389,23 @@ def verify(reference, recovered):
                     assert torch.equal(value, archived[name]), name
         for slot in range(2):
             root = f"/training/slot/{slot}/"
-            for name in original:
+            for name in read_state(control, "training"):
                 assert control.get(root + name) == restarted.get(root + name), name
-        print(f"PASS {recovered.name} float64 learning rate, {len(original)} fields in both slots and checkpoints")
+        print(f"PASS {recovered.name} float64 learning rate, {len(original)} archive fields and both progress slots")
 
 
 if __name__ == "__main__":
-    if "RANK" in os.environ:
+    if sys.argv[-1] == "checkpoint":
+        checkpoint = import_module(TUTORIAL + "checkpoint.__main__")
+
+        def stop_copy(destination, fields, non_blocking):
+            name = "parameter.heads.head.weight"
+            destination[name].copy_(fields[name])
+            os.kill(os.getpid(), signal.SIGKILL)
+
+        checkpoint.copy_fields = stop_copy
+        checkpoint.checkpoint(Path(sys.argv[3]), 5)
+    elif "RANK" in os.environ:
         training = import_module(TUTORIAL + "training.__main__")
         original_admit = training.admit
 
@@ -397,7 +419,17 @@ if __name__ == "__main__":
                 watch_reach(directory, "/control/paused", 1)
             original_admit(directory, number, rank)
 
-        if sys.argv[4] == "reference" and os.getenv("DEVICE_MAPPING") == "1":
+        if sys.argv[4] == "reference":
+            original_progress = training.training_progress
+
+            def check_progress(model, optimizer, scaler, **progress):
+                if progress["consumed"] == 32:
+                    if os.getenv("COMPILED") == "1":
+                        assert torch._dynamo.utils.counters["stats"]["unique_graphs"] > 0
+                    verify_full_batch(sys.argv[3], 32, live_training_fields(model, optimizer, scaler, **progress))
+                return original_progress(model, optimizer, scaler, **progress)
+
+            training.training_progress = check_progress
             parallel = training.DistributedDataParallel
 
             def compare_replicas(network, inputs):

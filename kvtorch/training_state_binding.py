@@ -21,18 +21,31 @@ def initialize_adamw(model, optimizer):
         optimizer.state[parameter] = state
 
 
-def live_training_fields(model, optimizer, scaler, **progress):
+def training_progress(model, optimizer, scaler, **progress):
     fields = {key: torch.as_tensor(value).detach() for key, value in progress.items()}
-    for key, value in scaler.state_dict().items():
-        fields[f"scaler.{key}"] = torch.tensor(value, dtype=torch.float64 if isinstance(value, float) else torch.int64)
+    if scaler.is_enabled():
+        fields["scaler.growth_factor"] = torch.tensor(scaler.get_growth_factor(), dtype=torch.float64)
+        fields["scaler.backoff_factor"] = torch.tensor(scaler.get_backoff_factor(), dtype=torch.float64)
+        fields["scaler.growth_interval"] = torch.tensor(scaler.get_growth_interval())
     for number, group in enumerate(optimizer.param_groups):
         fields[f"learning_rate.{number}"] = torch.tensor(group["lr"], dtype=torch.float64)
+    for name, parameter in model.named_parameters():
+        fields[f"gradient_present.{name}"] = torch.tensor(parameter.grad is not None)
+        fields[f"optimizer.{name}.step"] = optimizer.state[parameter]["step"].detach()
+    return fields
+
+
+def live_training_fields(model, optimizer, scaler, **progress):
+    fields = training_progress(model, optimizer, scaler, **progress)
+    if scaler.is_enabled():
+        initial = scaler.state_dict()
+        fields["scaler.scale"] = torch.tensor(initial["scale"], dtype=torch.float32)
+        fields["scaler._growth_tracker"] = torch.tensor(initial["_growth_tracker"], dtype=torch.int32)
     for name, buffer in model.named_buffers():
         fields[f"buffer.{name}"] = buffer.detach()
     for name, parameter in model.named_parameters():
         fields[f"parameter.{name}"] = parameter.detach()
         gradient = parameter.grad
-        fields[f"gradient_present.{name}"] = torch.tensor(gradient is not None)
         fields[f"gradient.{name}"] = gradient.detach() if gradient is not None else torch.zeros_like(parameter)
         for key, value in optimizer.state[parameter].items():
             fields[f"optimizer.{name}.{key}"] = value.detach()
@@ -62,17 +75,27 @@ class RegisteredAdamW(torch.optim.AdamW):
 
         self.storage = TrainingDeviceWriter(directory, next(model.named_parameters())[0])
         current = self.storage.weights[state["step"].item() % 2]
+        gradients = self.storage.gradients[state["consumed"].item() % 2]
         model.load_state_dict({name: current[f"parameter.{name}"] for name, _ in model.named_parameters()},
                               assign=True)
         self.parameters = dict(model.named_parameters())
         super().__init__(self.parameters.values(), lr=state["learning_rate.0"].item(), foreach=False)
-        scaler.load_state_dict({key: state[f"scaler.{key}"].item() for key in scaler.state_dict()})
+        if scaler.is_enabled():
+            state = state | gradients
+            scaler.load_state_dict({key: state[f"scaler.{key}"].item() for key in scaler.state_dict()})
         for name, parameter in self.parameters.items():
             self.state[parameter] = dict(step=state[f"optimizer.{name}.step"].clone(),
                                          exp_avg=current[f"optimizer.{name}.exp_avg"],
                                          exp_avg_sq=current[f"optimizer.{name}.exp_avg_sq"])
             if state["accumulated"].item() and state[f"gradient_present.{name}"].item():
-                parameter.grad = self.storage.gradients[state["consumed"].item() % 2][f"gradient.{name}"]
+                parameter.grad = gradients[f"gradient.{name}"]
+
+    def batch_metrics(self, number, scaler):
+        target = self.storage.gradients[number % 2]
+        if scaler.is_enabled():
+            copy_tensor("scaler.scale", target["scaler.scale"], scaler._scale)
+            copy_tensor("scaler._growth_tracker", target["scaler._growth_tracker"], scaler._growth_tracker)
+        return target["metrics"]
 
     def _bind(self, parameter, name, target):
         parameter.data = target[f"parameter.{name}"]

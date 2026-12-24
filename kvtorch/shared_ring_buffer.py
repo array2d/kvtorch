@@ -1,7 +1,7 @@
 import torch
 
-from kvtorch.host_tensor_mapping import _read_slot, _value, write_tensor
-from kvtorch.published_record import _publish, published_number, reserve_slots
+from kvtorch.host_tensor_mapping import _read_slot, _value, copy_fields, write_tensor
+from kvtorch.published_record import publishing_slot, published_number, reserve_slots
 from kvtorch.shared_space import connect, exclusive
 from kvtorch.shared_watch import load_counter, watch_reach
 
@@ -23,7 +23,8 @@ def write_ring(directory, name, number, fields):
                 raise ValueError((name, number))
             capacity = _capacity(space)
         watch_reach(directory, "/training/published", number - capacity)
-        _publish(directory, name, number % capacity, counter, number, fields)
+        with publishing_slot(directory, name, number % capacity, counter, number) as destination:
+            copy_fields(destination, fields)
 
 
 def read_ring(space, name, number, fields):

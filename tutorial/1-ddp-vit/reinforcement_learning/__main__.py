@@ -3,6 +3,7 @@ import sys
 import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
+from kvtorch.device_tensor_mapping import read_device_state
 from kvtorch.host_tensor_mapping import scalars
 from kvtorch.published_record import read_state
 from kvtorch.shared_ring_buffer import read_ring, write_ring
@@ -16,9 +17,7 @@ def sample(directory):
         settings = scalars(space, "/configuration/")
         architecture = scalars(space, "/model/")
         begin = load_counter(space, "/reinforcement_learning/written")
-    if settings["device_mapping"]:
-        from kvtorch.device_tensor_mapping import read_device_state
-        torch.cuda.synchronize()
+    torch.cuda.synchronize()
     with torch.device("meta"):
         model = VisionTransformer(**architecture)
     names = tuple("parameter." + name for name, _ in model.named_parameters())
@@ -29,7 +28,7 @@ def sample(directory):
         with connect(directory) as space:
             batch = read_ring(space, "dataloader", number, ("image", "target"))
             state = read_state(space, "training")
-            weights = read_device_state(space, "model", names) if settings["device_mapping"] else state
+            weights = read_device_state(space, "model", names)
         parameters = {name.removeprefix("parameter."): weights[name] for name in names}
         images = batch["image"].to(next(iter(parameters.values())).device)
         probabilities = torch.func.functional_call(model, parameters, images, strict=True).log_softmax(1).cpu()
