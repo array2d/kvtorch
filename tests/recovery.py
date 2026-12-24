@@ -275,16 +275,22 @@ def experiment(directory, mode, archive=None):
         options.append("--mixed-precision")
     if archive:
         options = ["--resume-from", archive]
-    subprocess.run([*command, TUTORIAL + "initializer", directory, *options], check=True)
-    check_tree(directory)
     workers = []
 
     owner = None
 
     def start_owner():
-        process = subprocess.Popen([*command, "kvtorch.kvtorch", directory], stdout=subprocess.PIPE)
+        launch = [*command, TUTORIAL + "holder", directory, *options]
+        process = subprocess.Popen(launch, stdout=subprocess.PIPE)
         if process.stdout.readline() != b"device storage ready\n":
             raise RuntimeError("device storage failed to start")
+        return process
+
+    def restart_owner():
+        process = subprocess.Popen([*command, TUTORIAL + "holder", directory, "--hold-only"],
+                                   stdout=subprocess.PIPE)
+        if process.stdout.readline() != b"device storage ready\n":
+            raise RuntimeError("device storage failed to restart")
         return process
 
     def start(role, *options):
@@ -305,6 +311,7 @@ def experiment(directory, mode, archive=None):
 
     try:
         owner = start_owner()
+        check_tree(directory)
         check_device(directory)
         start("dataloader")
         start("reinforcement_learning")
@@ -342,7 +349,7 @@ def experiment(directory, mode, archive=None):
             owner.wait()
             with rejects(OSError):
                 open_tensor(directory, "parameter.encoder.ln.weight")
-            owner = start_owner()
+            owner = restart_owner()
             assert torch.equal(tensor, open_tensor(directory, "parameter.encoder.ln.weight"))
             del tensor
             check_device(directory)

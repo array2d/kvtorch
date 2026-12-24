@@ -1,6 +1,6 @@
 # 四类独立进程训练视觉 Transformer
 
-数据加载、采样、训练组、检查点四个角色分别从 [KVTree](../../README.md#kvtree) 读取配置。显存持有进程独立于这四个角色。
+数据加载、采样、训练组、检查点四个角色分别从 [KVTree](../../README.md#kvtree) 读取配置。`holder` 负责初始化并常驻持有显存。
 
 ## 启动
 
@@ -12,12 +12,11 @@ export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bind
 export LD_LIBRARY_PATH="$PWD/../deepx-heap-cuda/build:${LD_LIBRARY_PATH}"
 export OMP_NUM_THREADS=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
 run=$(mktemp -d)/training
-python3 -m tutorial.1-ddp-vit.initializer "$run" --processes 2 --shared-device
-python3 -m kvtorch.kvtorch "$run" &
+python3 -m tutorial.1-ddp-vit.holder "$run" --processes 2 --shared-device &
 owner=$!
 ```
 
-看到 `device storage ready` 后启动业务角色。各进程需要相同的运行目录、环境变量和第 0 张可见显卡。跨容器运行还须共享锁文件，使用相同用户和网络命名空间。
+holder 进程先初始化 KVTree，再常驻持有 `/device` 显存。看到 `device storage ready` 后启动业务角色。各进程需要相同的运行目录、环境变量和第 0 张可见显卡。跨容器运行还须共享锁文件，使用相同用户和网络命名空间。
 
 ```sh
 python3 -m tutorial.1-ddp-vit.dataloader "$run" &
@@ -53,10 +52,10 @@ wait "$owner"
 若物理显存丢失且归档落后，原目录会拒绝使用过期权重。停止原任务，在新目录按最后完成的归档重建。进程数和执行方式取自归档，两个输入环从 `consumed + 1` 重新生产。
 
 ```sh
+old="$run"
 restored=$(mktemp -d)/training
-python3 -m tutorial.1-ddp-vit.initializer "$restored" --resume-from "$run/checkpoint"
 run="$restored"
-python3 -m kvtorch.kvtorch "$run" &
+python3 -m tutorial.1-ddp-vit.holder "$run" --resume-from "$old/checkpoint" &
 owner=$!
 ```
 

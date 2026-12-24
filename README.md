@@ -7,7 +7,7 @@ kvtorch 把 PyTorch 的训练状态存入 [KVSpace](https://github.com/array2d/k
 - [deepx-heap-cuda Python 绑定](https://github.com/array2d/deepx-heap-cuda/tree/5e50bfb39038f79c76993be9fd1d129467499bfb/bindings/py) 负责显存分配、句柄导出与撤销、读写和只读映射。它可以独立于 KVSpace 和 PyTorch 使用。
 - [KVSpace Python 绑定](https://github.com/array2d/kvspace/tree/47b3c62076cbce435fd8b22ce22896798e05ac4c/bindings/py) 负责寻址、分配、XValue 属性读写和主机内存映射。
 - [kvspace.py](kvtorch/kvspace.py) 管理槽位锁、发布计数、进程唤醒和显存句柄在 KVTree 中的登记与发布。读取槽位时把共享锁交给映射持有，最后一个视图释放后才能复用槽位。它可以独立于 PyTorch 导入。
-- [kvtorch.py](kvtorch/kvtorch.py) 将主机和显存映射为 PyTorch 张量，提供状态读写、环形缓冲区和 AdamW 绑定。显存持有进程用 `python3 -m kvtorch.kvtorch "$run"` 启动。
+- [kvtorch.py](kvtorch/kvtorch.py) 将主机和显存映射为 PyTorch 张量，提供状态读写、环形缓冲区和 AdamW 绑定。显存持有进程由教程的 `holder` 角色启动（`python3 -m tutorial.1-ddp-vit.holder "$run" ...`），它先初始化 KVTree 再常驻持有 `/device`。
 
 ## 张量生命周期的至高规则
 
@@ -121,7 +121,7 @@ kvtorch 把 PyTorch 的训练状态存入 [KVSpace](https://github.com/array2d/k
 
 教程将训练组第 0 个成员的参数、梯度、AdamW 一阶矩和二阶矩注册到 KVSpace。其他成员各自保留普通 PyTorch 副本，每次反向传播同步梯度。采样进程直接读取第 0 个成员的已提交权重。显存持有进程、训练主进程、采样进程和检查点进程须使用同一物理显卡、用户及网络命名空间。
 
-运行目录中的 `/device/` 由 `python3 -m kvtorch.kvtorch` 独占管理。它使用 [deepx-heap-cuda](https://github.com/array2d/deepx-heap-cuda) 分配四块显存，权重与优化器两个槽、梯度两个槽。每个槽内按 256 字节对齐排列各张量。每个注册路径的 XValue 都使用 `storage=3`，值体为带偏移和长度的 96 字节句柄，属性 1 为 `[96]uint8`，属性 3 记录形状和元素类型。`ready` 表示整组句柄已写完，实际可用性由打开句柄的结果确定。
+运行目录中的 `/device/` 由 `holder` 进程独占管理。它使用 [deepx-heap-cuda](https://github.com/array2d/deepx-heap-cuda) 分配四块显存，权重与优化器两个槽、梯度两个槽。每个槽内按 256 字节对齐排列各张量。每个注册路径的 XValue 都使用 `storage=3`，值体为带偏移和长度的 96 字节句柄，属性 1 为 `[96]uint8`，属性 3 记录形状和元素类型。`ready` 表示整组句柄已写完，实际可用性由打开句柄的结果确定。
 
 例如第 5 批已提交、实际更新两次，主机当前槽是 1，显存中权重和两个矩在槽 0，梯度在槽 1。第 6 批直接向梯度槽 0 和模型槽 1 计算。若更新中途被强杀，当前槽仍保留第 5 批的状态。若梯度溢出跳过更新，模型仍选槽 0。
 

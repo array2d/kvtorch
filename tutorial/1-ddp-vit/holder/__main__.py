@@ -1,12 +1,15 @@
 import argparse
+import signal
+import sys
 from pathlib import Path
+from threading import Event
 
 import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
 from kvtorch.kvspace import connect
 from kvtorch.kvtorch import (
-    batch_field, initialize_adamw, live_training_fields, read_state,
+    batch_field, initialize_adamw, live_training_fields, own_device_storage, read_state,
     reserve_device, reserve_ring, reserve_state, scalars, write_tensor,
 )
 
@@ -60,17 +63,29 @@ def initialize(directory, settings, architecture, fields):
         reserve_state(archive, "training", fields)
 
 
+def hold(directory):
+    stopped = Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopped.set())
+    with own_device_storage(directory):
+        print("device storage ready", flush=True)
+        stopped.wait()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--processes", type=int)
     source.add_argument("--resume-from", type=Path)
+    source.add_argument("--hold-only", action="store_true")
     parser.add_argument("--shared-device", action="store_true")
     parser.add_argument("--compiled", action="store_true")
     parser.add_argument("--mixed-precision", action="store_true")
     arguments = parser.parse_args()
-    if arguments.resume_from:
+    if arguments.hold_only:
+        if arguments.shared_device or arguments.compiled or arguments.mixed_precision:
+            parser.error("--hold-only takes no execution settings")
+    elif arguments.resume_from:
         if arguments.shared_device or arguments.compiled or arguments.mixed_precision:
             parser.error("the checkpoint supplies all execution settings")
         with connect(arguments.resume_from) as archive:
@@ -82,3 +97,4 @@ if __name__ == "__main__":
         settings = dict(CONFIGURATION, processes=arguments.processes, shared_device=arguments.shared_device,
                         compiled=arguments.compiled, mixed_precision=arguments.mixed_precision)
         initialize(arguments.directory, settings, MODEL, initial_state(settings))
+    hold(arguments.directory)

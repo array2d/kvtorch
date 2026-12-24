@@ -1,11 +1,8 @@
 import math
 import mmap
-import signal
-import sys
 import weakref
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Event
 
 import deepx_heap_cuda
 import torch
@@ -379,10 +376,3 @@ class RegisteredAdamW(torch.optim.AdamW):
             weight.addcdiv_(first, denominator, value=-group["lr"] / (1 - first_decay ** step))
             self._bind(parameter, name, target)
 
-
-if __name__ == "__main__":
-    stopped = Event()
-    signal.signal(signal.SIGTERM, lambda *_: stopped.set())
-    with own_device_storage(Path(sys.argv[1])):
-        print("device storage ready", flush=True)
-        stopped.wait()
