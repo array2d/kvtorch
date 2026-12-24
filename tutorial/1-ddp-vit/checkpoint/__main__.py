@@ -3,11 +3,8 @@ from pathlib import Path
 
 import torch
 
-from kvtorch.device_tensor_mapping import read_training_state
-from kvtorch.host_tensor_mapping import copy_fields, scalars
-from kvtorch.published_record import published_number, publishing_state, read_state
-from kvtorch.shared_space import connect, exclusive
-from kvtorch.shared_watch import watch_reach
+from kvtorch.kvspace import connect, exclusive, published_number, watch_reach
+from kvtorch.kvtorch import copy_fields, publishing_state, read_state, read_training_state, scalars
 
 
 def checkpoint(directory, interval):

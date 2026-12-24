@@ -4,12 +4,11 @@ from pathlib import Path
 import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
-from kvtorch.device_tensor_mapping import batch_field, reserve_device
-from kvtorch.host_tensor_mapping import scalars, write_tensor
-from kvtorch.published_record import read_state, reserve_state
-from kvtorch.shared_ring_buffer import reserve_ring
-from kvtorch.shared_space import connect
-from kvtorch.training_state_binding import initialize_adamw, live_training_fields
+from kvtorch.kvspace import connect
+from kvtorch.kvtorch import (
+    batch_field, initialize_adamw, live_training_fields, read_state,
+    reserve_device, reserve_ring, reserve_state, scalars, write_tensor,
+)
 
 MODEL = dict(image_size=8, patch_size=4, num_layers=1, num_heads=2, hidden_dim=16, mlp_dim=32, num_classes=4)
 CONFIGURATION = dict(local_batch=32, accumulation=2, batches_per_epoch=8, epochs=4,

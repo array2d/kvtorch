@@ -8,13 +8,11 @@ import torch.distributed as distributed
 from torch.nn.parallel import DistributedDataParallel
 from torchvision.models.vision_transformer import VisionTransformer
 
-from kvtorch.device_tensor_mapping import read_training_state
-from kvtorch.host_tensor_mapping import scalars
-from kvtorch.published_record import commit_state, published_number, read_state
-from kvtorch.shared_ring_buffer import read_ring
-from kvtorch.shared_space import connect, exclusive
-from kvtorch.shared_watch import load_counter, store_counter, watch, watch_reach
-from kvtorch.training_state_binding import RegisteredAdamW, restore_adamw, training_progress
+from kvtorch.kvspace import connect, exclusive, load_counter, published_number, store_counter, watch, watch_reach
+from kvtorch.kvtorch import (
+    RegisteredAdamW, commit_state, read_ring, read_state,
+    read_training_state, restore_adamw, scalars, training_progress,
+)
 
 
 def admit(directory, number, rank):

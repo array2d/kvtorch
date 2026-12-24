@@ -3,10 +3,8 @@ import sys
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from kvtorch.host_tensor_mapping import scalars
-from kvtorch.shared_ring_buffer import write_ring
-from kvtorch.shared_space import connect, exclusive
-from kvtorch.shared_watch import load_counter
+from kvtorch.kvspace import connect, exclusive, load_counter
+from kvtorch.kvtorch import scalars, write_ring
 
 
 def load(directory):

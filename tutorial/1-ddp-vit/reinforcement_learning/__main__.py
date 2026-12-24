@@ -3,12 +3,8 @@ import sys
 import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
-from kvtorch.device_tensor_mapping import read_device_state
-from kvtorch.host_tensor_mapping import scalars
-from kvtorch.published_record import read_state
-from kvtorch.shared_ring_buffer import read_ring, write_ring
-from kvtorch.shared_space import connect, exclusive
-from kvtorch.shared_watch import load_counter, watch_reach
+from kvtorch.kvspace import connect, exclusive, load_counter, watch_reach
+from kvtorch.kvtorch import read_device_state, read_ring, read_state, scalars, write_ring
 
 
 @torch.no_grad()

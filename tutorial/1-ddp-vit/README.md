@@ -13,7 +13,7 @@ export LD_LIBRARY_PATH="$PWD/../deepx-heap-cuda/build:${LD_LIBRARY_PATH}"
 export OMP_NUM_THREADS=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
 run=$(mktemp -d)/training
 python3 -m tutorial.1-ddp-vit.initializer "$run" --processes 2 --shared-device
-python3 -m kvtorch.device_tensor_mapping "$run" &
+python3 -m kvtorch.kvtorch "$run" &
 owner=$!
 ```
 
@@ -56,7 +56,7 @@ wait "$owner"
 restored=$(mktemp -d)/training
 python3 -m tutorial.1-ddp-vit.initializer "$restored" --resume-from "$run/checkpoint"
 run="$restored"
-python3 -m kvtorch.device_tensor_mapping "$run" &
+python3 -m kvtorch.kvtorch "$run" &
 owner=$!
 ```
 

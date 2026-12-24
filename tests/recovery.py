@@ -10,14 +10,12 @@ from pathlib import Path
 import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
-from kvtorch import shared_watch
-from kvtorch.device_tensor_mapping import open_tensor, read_device_state, read_training_state
-from kvtorch.host_tensor_mapping import _value, scalars, write_tensor
-from kvtorch.published_record import commit_state, published_number, read_state, reserve_state
-from kvtorch.shared_ring_buffer import read_ring, reserve_ring, write_ring
-from kvtorch.shared_space import connect, reclaim
-from kvtorch.shared_watch import store_counter, watch_reach
-from kvtorch.training_state_binding import initialize_adamw, restore_adamw, live_training_fields
+from kvtorch import kvspace
+from kvtorch.kvspace import connect, published_number, reclaim, store_counter, watch_reach
+from kvtorch.kvtorch import (
+    _value, commit_state, initialize_adamw, live_training_fields, open_tensor, read_device_state, read_ring,
+    read_state, read_training_state, reserve_ring, reserve_state, restore_adamw, scalars, write_ring, write_tensor,
+)
 
 TUTORIAL = "tutorial.1-ddp-vit."
 PROCESSES, BACKEND = sys.argv[1:3]
@@ -77,13 +75,13 @@ def check_notification(directory):
     if not child:
         os.close(writing)
         os.read(reading, 1)
-        store = shared_watch._store
+        store = kvspace._store
 
         def die_after_store(*arguments):
             store(*arguments)
             os.kill(os.getpid(), signal.SIGKILL)
 
-        shared_watch._store = die_after_store
+        kvspace._store = die_after_store
         with connect(directory) as space:
             store_counter(space, "/number", 1)
         os._exit(1)
@@ -98,7 +96,7 @@ def check_notification(directory):
         return number == 1
 
     signal.alarm(10)
-    shared_watch.watch(directory, "/number", ready)
+    kvspace.watch(directory, "/number", ready)
     signal.alarm(0)
     os.close(writing)
     assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == -signal.SIGKILL
@@ -284,7 +282,7 @@ def experiment(directory, mode, archive=None):
     owner = None
 
     def start_owner():
-        process = subprocess.Popen([*command, "kvtorch.device_tensor_mapping", directory], stdout=subprocess.PIPE)
+        process = subprocess.Popen([*command, "kvtorch.kvtorch", directory], stdout=subprocess.PIPE)
         if process.stdout.readline() != b"device storage ready\n":
             raise RuntimeError("device storage failed to start")
         return process
