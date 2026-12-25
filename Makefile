@@ -57,4 +57,8 @@ sync-control:
 check-control:
 	$(PYTHON) tools/sync_control.py
 
-test-cpu: check-control test-host test-frozen test-shards test-multinode test-roles test-inputs
+test-cpu: test-benchmark check-control test-host test-frozen test-shards test-multinode test-roles test-inputs
+
+.PHONY: test-benchmark
+test-benchmark:
+	$(PYTHON) tests/benchmark.py

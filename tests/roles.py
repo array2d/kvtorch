@@ -45,7 +45,10 @@ def check_all():
                     continue
                 role = example / source.relative_to(example).parts[0]
                 assert (role / "__main__.py").is_file(), source
-            for role in ("control", "coordinator", "launch", "training", "checkpoint"):
+            required = ["control", "coordinator", "launch", "training"]
+            if example.name != "14-integrated":
+                required.append("checkpoint")
+            for role in required:
                 assert (example / role / "__main__.py").is_file(), (example, role)
     entries = sorted((ROOT / "tutorial").glob("*/*/__main__.py"))
     with tempfile.TemporaryDirectory() as tmp:

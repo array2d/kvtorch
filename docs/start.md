@@ -44,6 +44,7 @@ The `kvtorch` wheel contains the [five storage and tensor modules](state.md#impl
 
 After CPU setup, install `torchvision==0.22.1` and run `make test-cpu` for the full CPU suite. GitHub Actions runs it on pull requests and pushes to `main`. The suite checks the generated control roles, standalone imports, real inputs, host training, frozen weights, shard recovery and loopback Gloo. CUDA and NCCL tests require separate GPU runs.
 
+- `make test-benchmark` checks the independent engines, token windows and FLOP count on CPU. See the [16-GPU comparison](benchmark.md) to run tutorials 14 and 15.
 - `make test-shards` checks the [FSDP2](fsdp.md) archive layout, byte estimates and BF16 update rules on CPU. Tutorials 11–13 use BF16-capable GPUs and NCCL for training.
 - `make test-multinode` simulates two pods over loopback with CPU/Gloo. It tests configuration, interrupted saves and recovery from a common checkpoint.
 - Install `torchvision==0.22.1` for PyTorch 2.7.1 and run `make test-frozen test-roles` to exercise frozen weights and isolated role repositories.

@@ -1,0 +1,19 @@
+{
+  "dataset": "austen",
+  "backend": "nccl",
+  "workers_per_pod": 8,
+  "seed": 117,
+  "batch": 176,
+  "length": 256,
+  "width": 6144,
+  "layers": 3,
+  "head_dim": 128,
+  "accumulation": 5,
+  "warmup": 3,
+  "steps": 9,
+  "lr": 5e-05,
+  "bucket_mb": 128,
+  "deterministic": true,
+  "bf16_reduce": true,
+  "peak_tflops": 312
+}

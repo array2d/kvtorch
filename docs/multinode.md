@@ -33,13 +33,15 @@ job=trial-dpo
 root="$PWD/jobs/$job"
 ```
 
-On each pod, download and verify the data once. For another tutorial, set `t` and `job` before defining `root`. Use its own download command. Tutorial 8 uses `synthesizer`, tutorial 10 uses `training` and the others use `dataloader`. The [loader](../tutorial/5-dpo/dataloader/__main__.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
+On each pod, download and verify the data once. For another tutorial, set `t` and `job` before defining `root`. Use its own download command. Tutorial 8 uses `synthesizer`, tutorials 10 and 14 use `training` and the others use `dataloader`. The [loader](../tutorial/5-dpo/dataloader/__main__.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
 
 ```sh
 python3 "$t/dataloader" --download
 ```
 
 ## Launch
+
+For [benchmarks 14 and 15](benchmark.md), use their launcher commands and omit `--targets` to save once at the end. Verify both pods with `tests/inspect_benchmark.py`.
 
 Start one [coordinator](../tutorial/5-dpo/coordinator/__main__.py) on pod 0.
 
