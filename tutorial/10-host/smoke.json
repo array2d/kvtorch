@@ -1,7 +1,9 @@
 {
   "version": 1,
+  "tutorial": "10-host",
+  "dataset": "wine",
   "backend": "gloo",
-  "features": 4,
+  "features": 11,
   "seed": 117,
   "batch": 8,
   "steps": 6,

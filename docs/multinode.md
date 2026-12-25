@@ -109,7 +109,7 @@ Duplicate identical receipts are safe. Conflicts fail. If the coordinator exits 
 
 After [CPU setup](start.md#cpu-quickstart), run `make test-multinode`. This simulates two pods over loopback with Gloo and independent directories. After step 2, it kills one checkpoint process and requests step 4. Both groups train to 4. The saved steps are 4 and 2. Recovery starts at 2 and reaches step 6 with all 40 fields matching uninterrupted training.
 
-A separate 16-GPU test used the [synthetic MLP configuration](../tutorial/10-host/config-nccl.json) with 50,348,033 parameters, a global batch of 65,536, NCCL 2.26.2 over IB and targets 2, 4 and 6. We managed the processes separately because the launcher cleans up a failed group. After the same interrupted save, all 16 ranks replayed from step 2. All 52 fields matched the uninterrupted baseline byte for byte at each checkpoint.
+The [larger NCCL profile](../tutorial/10-host/config-nccl.json) also uses Wine Quality. With 16 ranks, 16 rows per rank and six steps it uses 1,536 distinct rows. Set checkpoint targets to 2, 4 and 6.
 
 The first replay differed by up to `7.15e-7`. DDP can rebuild gradient buckets after its first backward pass. The stateless MLP now runs one zero-input forward and backward on resume and clears gradients before replay. Applying this to a stateful model would require protecting buffers and random number state. Exact replay depends on the model and environment.
 

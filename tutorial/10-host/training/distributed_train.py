@@ -41,11 +41,11 @@ FILES = {
 }
 
 
-def raw(key, download=False):
-    folder = Path(os.environ["KVTORCH_DATA"]) / "raw"
+def raw(key):
+    folder = Path(os.environ.get("KVTORCH_DATA", Path.home() / ".cache" / "kvtorch")) / "raw"
     path = folder / key
     url, digest = FILES[key]
-    if not path.exists() and download:
+    if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=folder) as temp:
             source = Path(temp) / key
@@ -114,9 +114,8 @@ def create_model(cfg, device):
 def train(run, archive, cfg, job, local_rank, device):
     rank, world = dist.get_rank(), dist.get_world_size()
     leader = local_rank == 0
-    if "dataset" in cfg:
-        features, targets = load_dataset(cfg["dataset"])
-        order = indices(len(features), cfg["seed"], world, cfg["batch"], cfg["steps"])
+    features, targets = load_dataset(cfg["dataset"])
+    order = indices(len(features), cfg["seed"], world, cfg["batch"], cfg["steps"])
     torch.manual_seed(cfg["seed"])
     model = create_model(cfg, device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["optimizer"]["lr"],
@@ -155,16 +154,8 @@ def train(run, archive, cfg, job, local_rank, device):
     while step < cfg["steps"]:
         target = watch_reach(run, "/control/requested", step + 1)
         for n in range(step + 1, target + 1):
-            # Generate a separate replayable shard for each global rank.
-            seed = cfg["seed"] + (n - 1) * world + rank
-            if "dataset" in cfg:
-                sample = order[n - 1, rank]
-                x, y = features[sample].to(device), targets[sample].to(device)
-            else:
-                generator = torch.Generator(device=device).manual_seed(seed)
-                x = torch.randn(cfg["batch"], cfg["features"], generator=generator, device=device)
-                y = x.sum(dim=1, keepdim=True)
-                sample = torch.arange(cfg["batch"]) + (seed - cfg["seed"]) * cfg["batch"]
+            sample = order[n - 1, rank]
+            x, y = features[sample].to(device), targets[sample].to(device)
             opt.zero_grad(set_to_none=True)
             loss = nn.functional.mse_loss(network(x), y)
             loss.backward()

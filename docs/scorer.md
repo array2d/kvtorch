@@ -25,7 +25,7 @@ Write all three fields. `policy_step` is the latest published training step when
 
 ## What the comparison tests
 
-Two separate CPU processes score the same 32 pairs. The first computes scores for all classes with the frozen model and caches them by sample ID. The second reads the table without loading a model. Both runs use the tutorial input ring, `inputs` and `dpo_loss` and perform one AdamW update. A fixed seed initializes a nonzero reference head so classes can get different scores. Each policy starts with that head scaled by 0.8.
+Two separate CPU processes score the same 32 Semeion digit pairs. The first computes scores for all classes with the frozen model and caches them by sample ID. The second reads the table without loading a model. Both runs use the tutorial input ring, `inputs` and `dpo_loss` and perform one AdamW update. A fixed seed initializes a nonzero reference head so classes can get different scores. Each policy starts with that head scaled by 0.8.
 
 ```text
 PASS 32 pairs 20 state fields
@@ -39,6 +39,7 @@ Complete the [CPU quickstart](start.md#cpu-quickstart) and run this from the rep
 
 ```sh
 python3 -m pip install torchvision==0.22.1
+python3 tutorial/5-dpo/dataloader --download
 python3 - <<'PYTHON'
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -73,13 +74,12 @@ with connect(run) as space:
 if mode == "live":
     with torch.no_grad():
         scores = ref.eval()(batch["image"]).log_softmax(1)
-    table = torch.empty_like(scores)
-    table[batch["sample"]] = scores
     with connect(cache, create=True) as db:
-        write_config(db, "/lookup/", {"scores": table})
+        write_config(db, "/lookup/", {int(key): score for key, score in zip(batch["sample"], scores)})
 else:
     with connect(cache) as db:
-        scores = read_config(db, "/lookup/")["scores"][batch["sample"]]
+        table = read_config(db, "/lookup/")
+        scores = torch.stack([table[int(key)] for key in batch["sample"]])
 rows = torch.arange(len(scores))
 write_ring(run, "reference", 1, dict(
     chosen_log_probability=scores[rows, batch["chosen_label"]],

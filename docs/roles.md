@@ -24,7 +24,7 @@ The first thirteen rows link to runnable examples. Each supports [multinode trai
 | [5 · DPO](../tutorial/5-dpo/) | Update policy | Chosen and rejected labels | Frozen reference scores and relative preference loss | Keep original reference under `/frozen/` |
 | [6 · Distillation](../tutorial/6-distill/) | Update student | Images | Teacher logits and temperature-scaled KL | Frozen teacher weights |
 | [7 · Agent RL](../tutorial/7-agent-rl/) | Evaluate actions over time | Simulated repeated actions | Discounted rewards and clipped group objective | Horizon, seed and policy version |
-| [8 · Synthetic data](../tutorial/8-synthetic-data/) | Update classifier | Generated or augmented images | Cross-entropy | Noise scale, seed and batch |
+| [8 · Data augmentation](../tutorial/8-synthetic-data/) | Update classifier | Augmented Kuzushiji-49 images | Cross-entropy | Noise scale, seed and batch |
 | [9 · Agent with tools](../tutorial/9-agent-tool-rl/) | Update policy without conditioning on observations | Simulated tool observations | Discounted action rewards | Ring holds observations. External calls would need a durable log |
 | [10 · Host state](../tutorial/10-host/) | CPU network or distributed MLP | Generated features or wine data | Mean squared error | Host slots. CPU mode also saves RNG, activations and optional traces |
 | [11 · FSDP2](../tutorial/11-fsdp/) | Update local rows of a decoder | Disjoint windows of *Alice* | Next-byte cross-entropy | Every rank saves its own shard |

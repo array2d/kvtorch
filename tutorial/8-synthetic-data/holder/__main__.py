@@ -55,11 +55,11 @@ def initialize_vision(directory, archive, defaults, initial, initialize, *, froz
     initialize(directory, params, architecture, fields, **extra)
 
 
-MODEL = dict(image_size=8, patch_size=4, num_layers=1, num_heads=2, hidden_dim=16, mlp_dim=32, num_classes=4)
+MODEL = dict(image_size=8, patch_size=4, num_layers=1, num_heads=2, hidden_dim=16, mlp_dim=32, num_classes=49)
 
 
 CONFIGURATION = dict(local_batch=32, accumulation=2, batches_per_epoch=8, epochs=4,
-                     learning_rate=0.04, seed=117, ring_capacity=4, noise_scale=0.5)
+                     learning_rate=0.04, seed=117, ring_capacity=4, noise_scale=0.12)
 
 
 def initial_state(settings, architecture=MODEL):

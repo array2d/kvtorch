@@ -50,8 +50,8 @@ class HostTest(unittest.TestCase):
             self.assertEqual(native_types("/configuration/optimizer/betas/"), {kvspace.KVSPACE_UINT32})
             self.assertIsNone(space.get(root + "parameter/0/weight"))
             value = space.xvalue(root + "optimizer/@uint32:0/weight/exp_avg")
-            self.assertEqual(value.get_attr(1), b"[16,4]float32")
-            self.assertEqual(value.body_length, 16 * 4 * 4)
+            self.assertEqual(value.get_attr(1), b"[16,11]float32")
+            self.assertEqual(value.body_length, 16 * 11 * 4)
             self.assertEqual(space.xvalue("/configuration/trace").get_attr(1), b"bool")
             self.assertEqual(space.xvalue("/configuration/optimizer/name").get_attr(1), b"char/utf8")
             self.assertEqual(space.xvalue("/configuration/optimizer/betas/@uint32:1").get_attr(1),
@@ -94,10 +94,12 @@ class HostTest(unittest.TestCase):
             torch.manual_seed(23)
             model = host.network(**architecture)
             optimizer = torch.optim.AdamW(model.parameters(), lr=0.003, betas=(0.9, 0.987), foreach=False)
+            features, labels = host.data.load_dataset("wine")
+            order = torch.randperm(len(features), generator=torch.Generator().manual_seed(23))
             for number in range(1, 6):
                 optimizer.zero_grad(set_to_none=True)
-                x = torch.randn(6, 4)
-                target = x.sum(1, keepdim=True)
+                rows = order[(number - 1) * 6:number * 6]
+                x, target = features[rows], labels[rows]
                 prediction = model(x)
                 loss = torch.nn.functional.mse_loss(prediction, target)
                 loss.backward()
@@ -159,7 +161,7 @@ host.train(sys.argv[1])
             for name, buffer in model.named_buffers():
                 self.assertEqual(buffer.data_ptr(), slot[f"buffer.{name}"].data_ptr())
             del model, optimizer, parameter, buffer, value
-            host.update(previous, slot, 1, architecture, config)
+            host.update(previous, slot, 1, architecture, config, host.batches(config))
 
     def test_reader_lifetime(self):
         host.initialize(self.run_dir)

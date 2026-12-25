@@ -36,9 +36,9 @@ In the [CPU tutorial](../tutorial/10-host/), `@uint8:1` selects slot 1 and `@uin
 /configuration/optimizer/betas/@uint32:1              float64      0.999
 /configuration/trace                                  bool
 /training/published                                   uint64
-/training/slot/@uint8:1/parameter/@uint32:0/weight     [16,4]float32
-/training/slot/@uint8:1/optimizer/@uint32:0/weight/exp_avg  [16,4]float32
-/training/slot/@uint8:1/saved/@uint32:0                [8,4]float32
+/training/slot/@uint8:1/parameter/@uint32:0/weight     [16,11]float32
+/training/slot/@uint8:1/optimizer/@uint32:0/weight/exp_avg  [16,11]float32
+/training/slot/@uint8:1/saved/@uint32:0                [8,11]float32
 ```
 
 - [config.py](../kvtorch/config.py) reads and writes nested nonempty maps and lists. Map keys may be strings, booleans, int64 or float64. Lists use contiguous uint32 indices. Leaves can be scalars, UTF-8 strings, vectors or tensors. The string `"3"`, integer `3` and literal string `"@int64:3"` encode as `3`, `@int64:3` and `%40int64:3`. Decoding rejects collisions such as Python's equal keys `True` and `1`.

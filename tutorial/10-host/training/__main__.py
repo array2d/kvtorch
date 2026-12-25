@@ -21,6 +21,12 @@ from kvtorch.kvtorch import (
 )
 
 
+if __package__:
+    from . import distributed_train as data
+else:
+    import distributed_train as data
+
+
 def network(features, hidden, dropout):
     return nn.Sequential(nn.Linear(features, hidden), nn.BatchNorm1d(hidden), nn.ReLU(),
                          nn.Dropout(dropout), nn.Linear(hidden, 1))
@@ -35,13 +41,13 @@ def adamw(model, config):
                              weight_decay=options["weight_decay"], foreach=False)
 
 
-def batch(x, target):
-    x.normal_()
-    torch.sum(x, dim=1, keepdim=True, out=target)
+def batches(config):
+    x, y = data.load_dataset(config["dataset"])
+    order = data.indices(len(x), config["seed"], 1, config["batch_size"], config["steps"])
+    return x, y, order[:, 0]
 
 
 def compute(model, optimizer, x, target):
-    batch(x, target)
     prediction = model(x)
     loss = nn.functional.mse_loss(prediction, target)
     loss.backward()
@@ -50,13 +56,15 @@ def compute(model, optimizer, x, target):
 
 
 def initialize(directory, *, steps=8, seed=117, batch_size=8, learning_rate=0.01,
-               features=4, hidden=16, dropout=0.2, beta1=0.9, beta2=0.999,
+               hidden=16, dropout=0.2, beta1=0.9, beta2=0.999,
                epsilon=1e-8, weight_decay=0.01, trace=False):
-    if min(steps, features, hidden) < 1 or batch_size < 2:
+    if min(steps, hidden) < 1 or batch_size < 2:
         raise ValueError("positive dimensions and at least two samples required")
-    config = dict(steps=steps, seed=seed, batch_size=batch_size, trace=trace,
+    config = dict(dataset="wine", steps=steps, seed=seed, batch_size=batch_size, trace=trace,
                   optimizer=dict(name="AdamW", learning_rate=learning_rate, betas=[beta1, beta2],
                                  epsilon=epsilon, weight_decay=weight_decay))
+    x, y, order = batches(config)
+    features = x.shape[1]
     architecture = dict(features=features, hidden=hidden, dropout=dropout)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(seed)
@@ -73,8 +81,9 @@ def initialize(directory, *, steps=8, seed=117, batch_size=8, learning_rate=0.01
         fields = {key: value.clone() for key, value in fields.items()}
         for parameter in model.parameters():
             parameter.grad = torch.zeros_like(parameter)
+        inputs, targets = x[order[0]], y[order[0]]
         with saved_tensors(fields, planning=True, trace=trace):
-            compute(model, optimizer, torch.empty_like(fields["x"]), torch.empty_like(fields["target"]))
+            compute(model, optimizer, inputs, targets)
     with connect(directory, create=True) as space:
         write_config(space, "/configuration/", config)
         write_config(space, "/model/", architecture)
@@ -99,11 +108,15 @@ def bind(model, config, previous, slot):
     return optimizer
 
 
-def update(previous, slot, number, architecture, config):
+def update(previous, slot, number, architecture, config, dataset):
     with torch.device("meta"):
         model = network(**architecture)
     optimizer = bind(model, config, previous, slot)
     torch.set_rng_state(previous["rng"])
+    x, y, order = dataset
+    rows = order[number - 1]
+    torch.index_select(x, 0, rows, out=slot["x"])
+    torch.index_select(y, 0, rows, out=slot["target"])
     with saved_tensors(slot, trace=config["trace"]):
         prediction, loss = compute(model, optimizer, slot["x"], slot["target"])
     slot["prediction"].copy_(prediction)
@@ -121,6 +134,7 @@ def train(directory, until=None):
         config = read_config(space, "/configuration/")
         architecture = read_config(space, "/model/")
         start = published_number(space, "training")
+    dataset = batches(config)
     stop = config["steps"] if until is None else until
     if not start <= stop <= config["steps"]:
         raise ValueError("until must be between the published step and configured steps")
@@ -129,7 +143,7 @@ def train(directory, until=None):
             with publishing_state(directory, "training", number) as slot:
                 with connect(directory) as space:
                     previous = read_state(space, "training")
-                update(previous, slot, number, architecture, config)
+                update(previous, slot, number, architecture, config, dataset)
                 del previous, slot
 
 
@@ -156,11 +170,9 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--download"]:
-        from distributed_train import FILES, raw
-        for name in FILES:
-            print(raw(name, download=True))
+        for name in data.FILES:
+            print(data.raw(name))
     elif os.environ.get("KVTORCH_CLUSTER"):
-        from distributed_train import main as distributed_main
-        distributed_main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+        data.main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
     else:
         main()

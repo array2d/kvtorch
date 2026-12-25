@@ -10,7 +10,6 @@ from zipfile import ZipFile
 import numpy as np
 import torch
 from torch.nn.functional import interpolate
-from torch.utils.data import DataLoader, TensorDataset
 
 from kvtorch.config import read_config
 from kvtorch.kvspace import (
@@ -29,11 +28,11 @@ FILES = {
 }
 
 
-def raw(key, download=False):
-    folder = Path(os.environ["KVTORCH_DATA"]) / "raw"
+def raw(key):
+    folder = Path(os.environ.get("KVTORCH_DATA", Path.home() / ".cache" / "kvtorch")) / "raw"
     path = folder / key
     url, digest = FILES[key]
-    if not path.exists() and download:
+    if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=folder) as temp:
             source = Path(temp) / key
@@ -83,12 +82,27 @@ def settings(run):
         return read_config(space, "/configuration/"), read_config(space, "/job/")
 
 
-def vision_input(directory, ring):
-    cfg, job = settings(Path(directory).parent)
+def load(directory):
+    ring = "dataloader"
+    if os.environ.get("KVTORCH_CLUSTER"):
+        cfg, job = settings(Path(directory).parent)
+        epochs = 1
+        steps = cfg["steps"] * cfg["accumulation"]
+    else:
+        with connect(directory) as space:
+            cfg = scalars(space, "/configuration/")
+            cfg["model"] = scalars(space, "/model/")
+        cfg.update(dataset="sat", workers_per_pod=cfg["processes"], batch=cfg["local_batch"])
+        job = dict(pods=1, pod=0)
+        epochs, steps = cfg["epochs"], cfg["batches_per_epoch"]
+
     images, labels = load_dataset(cfg["dataset"])
+    if cfg["model"]["num_classes"] != 6:
+        raise ValueError("incompatible classifier head, start a new run for sat")
     workers, batch = cfg["workers_per_pod"], cfg["batch"]
-    batches = indices(len(images), cfg["seed"], job["pods"] * workers, batch,
-                      cfg["steps"] * cfg["accumulation"])
+    # Reconstruct the same row IDs after a restart, including partial epochs.
+    batches = torch.cat([indices(len(images), cfg["seed"] + epoch, job["pods"] * workers, batch, steps)
+                         for epoch in range(epochs)])
     first = job["pod"] * workers
     with connect(directory) as space:
         start = load_counter(space, f"/{ring}/written")
@@ -102,35 +116,10 @@ def vision_input(directory, ring):
     print(f"dataset={cfg['dataset']} rows={len(labels)} pod={job['pod']} batches={len(batches)-start}", flush=True)
 
 
-def load(directory):
-    if os.environ.get("KVTORCH_CLUSTER"):
-        return vision_input(directory, "dataloader")
-    with connect(directory) as kvspace:
-        settings = scalars(kvspace, "/configuration/")
-        model = scalars(kvspace, "/model/")
-        begin = load_counter(kvspace, "/dataloader/written")
-    batch = settings["local_batch"] * settings["processes"]
-    size = batch * settings["batches_per_epoch"]
-    generator = torch.Generator().manual_seed(settings["seed"])
-    images = torch.randn(size, 3, model["image_size"], model["image_size"], generator=generator)
-    features = torch.nn.functional.adaptive_avg_pool2d(images, model["patch_size"]).flatten(1)
-    teacher = torch.randn(features.shape[1], model["num_classes"], generator=generator)
-    targets = (features @ teacher).argmax(1)
-    dataset = TensorDataset(torch.arange(size), images, targets)
-    for epoch in range(begin // settings["batches_per_epoch"], settings["epochs"]):
-        generator.manual_seed(settings["seed"] + epoch)
-        batches = DataLoader(dataset, batch_size=batch, shuffle=True, generator=generator)
-        for index, (sample, image, target) in enumerate(batches, 1):
-            number = epoch * len(batches) + index
-            if number <= begin:
-                continue
-            write_ring(directory, "dataloader", number, dict(sample=sample, image=image, target=target))
-
-
 if __name__ == "__main__":
     if sys.argv[1:] == ["--download"]:
         for name in FILES:
-            print(raw(name, download=True))
+            print(raw(name))
         sys.exit(0)
     with exclusive(sys.argv[1], "dataloader"):
         load(sys.argv[1])

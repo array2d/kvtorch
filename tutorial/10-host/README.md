@@ -72,7 +72,7 @@ archive/{snapshot}/space
 
 ## Restart a CPU trainer
 
-The standalone CPU model uses BatchNorm and Dropout and predicts the sum of its inputs. `training` generates samples, computes loss, updates the model and publishes. `reader` opens a selected field without importing the model. Follow the [CPU setup](../../docs/start.md#cpu-quickstart) on macOS or Linux. You only need the Python bindings of deepx-heap-cuda.
+The standalone CPU model uses BatchNorm and Dropout to predict wine quality from the same 11 features. `training` reads a seeded permutation of verified rows, computes loss, updates the model and publishes. Each run uses distinct rows, so `steps × batch_size` must fit within 1,599 rows. Start a new run for this input layout. `reader` opens a selected field without importing the model. Follow the [CPU setup](../../docs/start.md#cpu-quickstart) on macOS or Linux. You only need the Python bindings of deepx-heap-cuda.
 
 ```sh
 make build test-host
@@ -97,7 +97,7 @@ Each command starts a fresh process. Set the two paths to independent checkouts 
 ```text
 run/space
 ├── configuration/
-│   ├── {batch_size,seed,steps,trace}
+│   ├── {batch_size,dataset,seed,steps,trace}
 │   └── optimizer/
 │       ├── {name,learning_rate,epsilon,weight_decay}
 │       └── betas/@uint32:{i}
@@ -118,7 +118,7 @@ run/space
 
 `published % 2` selects the current slot. At step zero, batch, loss and activation fields contain placeholders. Inputs, predictions, loss, saved values and gradients describe the computation just performed. Parameters, buffers, optimizer and RNG describe the state after the update.
 
-At step 3, `optimizer.0.weight.exp_avg` selects `/training/slot/@uint8:1/optimizer/@uint32:0/weight/exp_avg`. Its `attr.langtype` is `[16,4]float32` and the body occupies 256 bytes. The reader maps this field and the loss. The optimizer name is UTF-8 and the two decay coefficients are float64 values under uint32 indices.
+At step 3, `optimizer.0.weight.exp_avg` selects `/training/slot/@uint8:1/optimizer/@uint32:0/weight/exp_avg`. Its `attr.langtype` is `[16,11]float32` and the body occupies 704 bytes. The reader maps this field and the loss. The optimizer name is UTF-8 and the two decay coefficients are float64 values under uint32 indices.
 
 ### Storage and lifetime
 
@@ -134,9 +134,9 @@ On Apple Silicon with Python 3.12, PyTorch 2.7.1 and one CPU thread, we warmed u
 
 | Mode | Fields | Bytes per slot | Time per step |
 |---|---:|---:|---:|
-| Default | 61 | 10,138 | 16.12 ms |
-| Trace | 167 | 24,214 | 22.16 ms |
+| Default | 61 | 12,378 | 18.03 ms |
+| Trace | 165 | 32,118 | 22.51 ms |
 
-Both modes saved 13 tensors for backward totaling 2,624 bytes. Tracing added 106 outputs and 14,076 bytes. Use these figures only for this small CPU model.
+Both modes saved 13 tensors for backward totaling 2,848 bytes. Tracing added 104 outputs and 19,740 bytes. Use these figures only for this small CPU model.
 
-`make test-host` compares each step against native PyTorch and checks binding, backward reads, layout mismatches, view lifetime and crash recovery. It corrupts step 4 before publication and verifies that readers still see step 3. After replay to step 8 all 167 fields match the uninterrupted run.
+`make test-host` compares each step against native PyTorch and checks binding, backward reads, layout mismatches, view lifetime and crash recovery. It corrupts step 4 before publication and verifies that readers still see step 3. After replay to step 8 all 165 fields match the uninterrupted run.

@@ -55,7 +55,7 @@ def initialize_vision(directory, archive, defaults, initial, initialize, *, froz
     initialize(directory, params, architecture, fields, **extra)
 
 
-MODEL = dict(image_size=8, patch_size=4, num_layers=1, num_heads=2, hidden_dim=16, mlp_dim=32, num_classes=4)
+MODEL = dict(image_size=8, patch_size=4, num_layers=1, num_heads=2, hidden_dim=16, mlp_dim=32, num_classes=6)
 
 
 CONFIGURATION = dict(local_batch=32, accumulation=2, batches_per_epoch=8, epochs=4,

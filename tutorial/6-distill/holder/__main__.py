@@ -35,11 +35,11 @@ FILES = {
 }
 
 
-def raw(key, download=False):
-    folder = Path(os.environ["KVTORCH_DATA"]) / "raw"
+def raw(key):
+    folder = Path(os.environ.get("KVTORCH_DATA", Path.home() / ".cache" / "kvtorch")) / "raw"
     path = folder / key
     url, digest = FILES[key]
-    if not path.exists() and download:
+    if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=folder) as temp:
             source = Path(temp) / key
@@ -116,7 +116,7 @@ def initialize_vision(directory, archive, defaults, initial, initialize, *, froz
     initialize(directory, params, architecture, fields, **extra)
 
 
-MODEL = dict(image_size=8, patch_size=4, num_layers=1, num_heads=2, hidden_dim=16, mlp_dim=32, num_classes=4)
+MODEL = dict(image_size=8, patch_size=4, num_layers=1, num_heads=2, hidden_dim=16, mlp_dim=32, num_classes=10)
 
 
 CONFIGURATION = dict(local_batch=32, accumulation=2, batches_per_epoch=8, epochs=4,
@@ -215,5 +215,7 @@ if __name__ == "__main__":
     else:
         settings = dict(CONFIGURATION, processes=arguments.processes, shared_device=arguments.shared_device,
                         compiled=arguments.compiled, mixed_precision=arguments.mixed_precision)
-        initialize(arguments.directory, settings, MODEL, initial_state(settings))
+        fields = initial_state(settings)
+        frozen = teacher(VisionTransformer(**MODEL), dict(dataset="mnist", model=MODEL))
+        initialize(arguments.directory, settings, MODEL, fields, frozen)
     hold(arguments.directory)

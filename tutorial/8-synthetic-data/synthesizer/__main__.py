@@ -28,11 +28,11 @@ FILES = {
 }
 
 
-def raw(key, download=False):
-    folder = Path(os.environ["KVTORCH_DATA"]) / "raw"
+def raw(key):
+    folder = Path(os.environ.get("KVTORCH_DATA", Path.home() / ".cache" / "kvtorch")) / "raw"
     path = folder / key
     url, digest = FILES[key]
-    if not path.exists() and download:
+    if not path.exists():
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=folder) as temp:
             source = Path(temp) / key
@@ -77,12 +77,27 @@ def settings(run):
         return read_config(space, "/configuration/"), read_config(space, "/job/")
 
 
-def vision_input(directory, ring):
-    cfg, job = settings(Path(directory).parent)
+def synthesize(directory):
+    ring = "synthesizer"
+    if os.environ.get("KVTORCH_CLUSTER"):
+        cfg, job = settings(Path(directory).parent)
+        epochs = 1
+        steps = cfg["steps"] * cfg["accumulation"]
+    else:
+        with connect(directory) as space:
+            cfg = scalars(space, "/configuration/")
+            cfg["model"] = scalars(space, "/model/")
+        cfg.update(dataset="k49", workers_per_pod=cfg["processes"], batch=cfg["local_batch"])
+        job = dict(pods=1, pod=0)
+        epochs, steps = cfg["epochs"], cfg["batches_per_epoch"]
+
     images, labels = load_dataset(cfg["dataset"])
+    if cfg["model"]["num_classes"] != 49:
+        raise ValueError("incompatible classifier head, start a new run for k49")
     workers, batch = cfg["workers_per_pod"], cfg["batch"]
-    batches = indices(len(images), cfg["seed"], job["pods"] * workers, batch,
-                      cfg["steps"] * cfg["accumulation"])
+    # Reconstruct the same row IDs after a restart, including partial epochs.
+    batches = torch.cat([indices(len(images), cfg["seed"] + epoch, job["pods"] * workers, batch, steps)
+                         for epoch in range(epochs)])
     first = job["pod"] * workers
     with connect(directory) as space:
         start = load_counter(space, f"/{ring}/written")
@@ -98,30 +113,10 @@ def vision_input(directory, ring):
     print(f"dataset={cfg['dataset']} rows={len(labels)} pod={job['pod']} batches={len(batches)-start}", flush=True)
 
 
-def synthesize(directory):
-    if os.environ.get("KVTORCH_CLUSTER"):
-        return vision_input(directory, "synthesizer")
-    with connect(directory) as kvspace:
-        settings = scalars(kvspace, "/configuration/")
-        model = scalars(kvspace, "/model/")
-        begin = load_counter(kvspace, "/synthesizer/written")
-    batch = settings["local_batch"] * settings["processes"]
-    total = settings["epochs"] * settings["batches_per_epoch"]
-    for number in range(begin + 1, total + 1):
-        generator = torch.Generator().manual_seed(settings["seed"] + number)
-        image = torch.randn(batch, 3, model["image_size"], model["image_size"], generator=generator)
-        image = image + torch.randn(image.shape, generator=generator) * settings["noise_scale"]
-        features = torch.nn.functional.adaptive_avg_pool2d(image, model["patch_size"]).flatten(1)
-        teacher = torch.randn(features.shape[1], model["num_classes"], generator=generator)
-        target = (features @ teacher).argmax(1)
-        write_ring(directory, "synthesizer", number, dict(
-            image=image, target=target, sample=torch.arange(batch, dtype=torch.int64) + number * batch))
-
-
 if __name__ == "__main__":
     if sys.argv[1:] == ["--download"]:
         for name in FILES:
-            print(raw(name, download=True))
+            print(raw(name))
         sys.exit(0)
     with exclusive(sys.argv[1], "synthesizer"):
         synthesize(sys.argv[1])

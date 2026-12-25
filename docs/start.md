@@ -15,8 +15,11 @@ git clone https://github.com/array2d/deepx-heap-cuda.git ../deepx-heap-cuda
 git -C ../deepx-heap-cuda checkout --detach 5e50bfb39038f79c76993be9fd1d129467499bfb
 bash ../kvspace/ci/deps.sh
 python3 -m pip install numpy torch==2.7.1
+export KVTORCH_DATA="${KVTORCH_DATA:-$HOME/.cache/kvtorch}"
 make build test-host
 ```
+
+The CPU trainer downloads UCI Wine Quality on first use and verifies its SHA-256 digest. Keep the cache available for restarts. For offline use, copy the verified `raw/` directory into `$KVTORCH_DATA` first. Missing or invalid data stops training if it cannot be loaded.
 
 In the same shell, run each command as a separate process.
 
@@ -42,6 +45,7 @@ The `kvtorch` wheel contains the [five storage and tensor modules](state.md#impl
 - `make test-shards` checks the [FSDP2](fsdp.md) archive layout, byte estimates and BF16 update rules on CPU. Tutorials 11–13 use BF16-capable GPUs and NCCL for training.
 - `make test-multinode` simulates two pods over loopback with CPU/Gloo. It tests configuration, interrupted saves and recovery from a common checkpoint.
 - Install `torchvision==0.22.1` for PyTorch 2.7.1 and run `make test-frozen test-roles` to exercise frozen weights and isolated role repositories.
+- With torchvision installed, `make test-inputs` checks real rows, labels and mid-epoch replay for tutorials 1–9 on CPU. It downloads missing datasets.
 - Try the [DPO scorer swap](scorer.md) or the [two-pod deployment](multinode.md).
 
 ## CUDA build and tests

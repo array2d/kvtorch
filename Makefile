@@ -45,3 +45,7 @@ test-multinode:
 .PHONY: test-shards
 test-shards:
 	$(PYTHON) tests/shards.py
+
+.PHONY: test-inputs
+test-inputs:
+	$(PYTHON) tests/inputs.py

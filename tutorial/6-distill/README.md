@@ -1,6 +1,6 @@
 # Distill a frozen teacher
 
-The holder fits a teacher on the first 256 training images in eight CPU minibatches and freezes it. The teacher publishes logits. Training matches the student distribution to those logits with temperature-scaled KL divergence. The standalone synthetic example starts both models from the same weights, so its initial KL can be zero.
+The holder fits a teacher on the first 256 training images in eight CPU minibatches and freezes it. The teacher publishes logits. Training matches the student distribution to those logits with temperature-scaled KL divergence.
 
 Each role can live in its own repository. [dataloader](dataloader/) · [teacher](teacher/) · [training](training/) · [checkpoint](checkpoint/) · [holder](holder/)
 
@@ -87,7 +87,9 @@ archive/{snapshot}/space
         └── parameter/{path}
 ```
 
-## Single-host synthetic run
+## Single-host run
+
+Use the same dataset as the two-pod run. The loader verifies the cached files and shuffles real row IDs with a reproducible seed each epoch. Start a fresh run when switching from an older four-class checkpoint.
 
 Complete the [CUDA build](../../docs/start.md#cuda-build-and-tests) and run from the repository root. These commands use two GPUs and NCCL. Add `--shared-device` to the holder for two Gloo processes on one GPU. The holder also accepts `--compiled` and `--mixed-precision`.
 
@@ -97,6 +99,8 @@ export KVSPACE_LIBRARY="$PWD/../kvspace/build"
 export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
 export LD_LIBRARY_PATH="$PWD/../deepx-heap-cuda/build:${LD_LIBRARY_PATH}"
 export OMP_NUM_THREADS=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
+export KVTORCH_DATA="${KVTORCH_DATA:-$HOME/.cache/kvtorch}"
+python3 "$roles/dataloader" --download
 run=$(mktemp -d)/training
 python3 "$roles/holder" "$run" --processes 2 &
 owner=$!
