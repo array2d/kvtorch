@@ -71,6 +71,6 @@ The [17 tutorials](docs/roles.md) cover DDP, preference learning, distillation, 
 
 In a [16-GPU benchmark](docs/benchmark.md), moving input preparation and checkpoint validation into separate processes changed median steady-state MFU from 76.45% to 76.36%. Both versions compiled the same decoder and loss. Inputs were staged before timing. Repeated runs showed small numerical differences. [Choose a layout for development, scaling and operations](docs/integrated-vs-split.md).
 
-In [video restoration](docs/video.md), a C++ decoder filled a shared GPU ring. On 16 A800s with `torch.compile` and 16 clips per GPU, median training MFU reached 61.27% with the ring, 58.76% with Python prefetch and 57.65% with synchronous Python. The ring had the highest steady-state throughput. Python prefetch finished the short jobs sooner.
+In [video restoration](docs/video.md) on 16 A800s with `torch.compile`, a C++ decoder fed GPU slots directly to trainers at 623.5 clips/s. Native PyTorch with four DataLoader workers per GPU reached 608.9 clips/s with NVDEC and 641.0 with CPU decoding. All three produced identical loss traces and final training states.
 
 In the [100B experiment](docs/fsdp.md#the-100b-run), 16 A800 GPUs across two pods trained a decoder with FSDP2 and CPU offload. Each rank updated and saved its own rows. We verified one optimizer update and a globally committed checkpoint. Sustained throughput, convergence and recovery at that scale remain unverified.

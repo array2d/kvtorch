@@ -2,9 +2,51 @@
 
 Can an independently deployed decoder feed PyTorch directly from GPU memory? [Tutorial 16](../tutorial/16-video-python/) runs Python and PyAV inside each trainer. [Tutorial 17](../tutorial/17-video-cpp/) moves decoding into one process per pod. Its C++ threads write GPU batches where the trainers can use them in place. Both use FFmpeg H.264 decoding with NVDEC, the same compiled model and the same checkpoint protocol.
 
-**Scope of the comparison.** All three variants use kvtorch and KVSpace. The Python baseline decodes synchronously or prefetches one batch on one background thread per rank. Neither variant uses multiprocess `torch.utils.data.DataLoader`. These results cannot establish a speedup over a native PyTorch job with multiple loader workers.
+## Native PyTorch versus the C++ ring
 
-## High-load training
+**With NVDEC on both sides, the C++ ring delivered 2.4% more clips/s than multiprocess PyTorch. CPU DataLoader workers were fastest overall, ahead of the ring by 2.8%.** Both native configurations run one Python DDP process per GPU with four persistent DataLoader subprocesses per rank, 64 workers in total. They run independently of kvtorch, KVSpace and deepx-heap-cuda. The C++ configuration uses tutorial 17 with one decoder process per pod and one native thread per GPU.
+
+| Median of three runs | PyTorch CPU decode | PyTorch NVDEC | kvtorch C++ NVDEC |
+| --- | ---: | ---: | ---: |
+| Global clips/s | 641.0 | 608.9 | 623.5 |
+| Training MFU | 62.95% | 59.79% | 61.23% |
+| Timed loop (s) | 19.17 | 20.18 | 19.71 |
+| Input acquisition over 48 steps (ms) | 20.9 | 163.0 | 1.8 |
+| Step p50 (ms) | 397.9 | 422.8 | 410.1 |
+| Step p99 (ms) | 427.5 | 444.6 | 420.4 |
+| Final checkpoint (ms) | 177 | 177 | 197 |
+| Launcher to exit (s) | 35.49 | 40.30 | 38.51 |
+| Aggregate CPU seconds | 999 | 1088 | 871 |
+| Peak summed RSS per pod (GiB) | 27.7 | 30.3 | 14.0 |
+| Peak device memory per GPU (GiB) | 10.85 | 13.00 | 11.30 |
+
+**What to choose.** On these small 320 × 180 frames, CPU workers kept the model fed while leaving the GPU to training. Start there if spare CPU capacity is available. If the input pipeline must use NVDEC, the C++ ring reduced the number of CUDA producers and let trainers borrow two fixed slots per rank. It also lets an independent team change the decoder without changing the trainer. Measure again for higher resolutions, slower storage or constrained CPU budgets.
+
+### How the comparison works
+
+- **CPU** workers decode H.264 with PyAV. The DataLoader pins the packed batches and the trainer enqueues a nonblocking transfer on its current CUDA stream.
+- **NVDEC** workers use PyAV with software fallback disabled. Each worker packs a fresh CUDA tensor and returns it through PyTorch CUDA IPC. Workers remain alive until validation finishes. Both GPU paths avoid a trainer-side batch copy.
+- **C++** threads use FFmpeg NVDEC and pack directly into the reusable shared GPU ring. The trainer releases the slot after a CUDA event. Native trainers use the same end-of-step event wait before dropping their batch reference.
+
+Each native worker uses spawn, one codec thread and one prefetched batch. Each task is a whole ordered batch. All runs use the high-load schedule below, warm compiler caches, one Inductor compile thread per rank and one OpenMP thread per process. The pods each had a 120-core CPU quota. We rotated CPU → NVDEC → ring, NVDEC → ring → CPU, then ring → CPU → NVDEC. Throughput in rounds 1 / 2 / 3 was CPU 642.6 / 640.6 / 641.0, NVDEC 608.9 / 608.9 / 607.7, ring 623.5 / 623.3 / 624.4 clips/s. A separate two-worker check with two prefetched batches per worker reached 643.1 clips/s on CPU and 610.0 with NVDEC. The two-worker NVDEC job finished in 37.86 s and used 11.97 GiB per GPU. It finished sooner than the ring median despite lower throughput. Worker count matters for short jobs. Those single runs are excluded from the medians. Early tuning runs with different compiler thread settings are also excluded.
+
+All three systems read identical H.264 bytes, offsets and labels. The native implementation memory-maps NumPy files. Each job finishes with a full snapshot per pod, then validation. Native ranks use `torch.save`, atomic rename and NCCL barriers around a rank-zero commit marker. Tutorial 17 uses its coordinator and KVSpace archives. This measures complete training systems. Isolating KVSpace would require keeping the C++ decoder, ring and synchronization fixed and replacing only the sharing mechanism.
+
+All nine trials and both additional worker checks matched the same cache, ordered IDs, global loss trace and final training state. We reopened all 22 pod snapshots and verified the same digest over 100 fields. Held-out PSNR rose from 28.48 to 28.81 dB. A separate byte-level audit matched 380 clips including targets across CPU, GPU DataLoader workers and the C++ ring.
+
+### Reading the measurements
+
+Each step latency is the maximum across ranks from input acquisition through the synchronized update. We report the median of each run's percentiles. With 48 timed steps per run the interpolated p99 is close to the maximum. Input acquisition sums host wait and submission time on the slowest rank. Asynchronous H2D completion is included in the loop, so fetch time alone understates CPU delivery cost.
+
+Wall time covers the slower pod's launcher process through exit, including startup, warmup, final save, evaluation and teardown. The separately launched ring coordinator is outside the wrapper. CPU seconds sum child resource usage on both pods including monitoring commands. Once per second we sampled each launcher's process tree and total device memory. RSS counts shared mappings repeatedly. GPU memory includes all contexts on the most heavily allocated device. These peaks can miss short spikes.
+
+See the [standalone baseline and commands](https://github.com/array2d/kvtorch/tree/main/benchmarks/native_video) and [raw runs](https://github.com/array2d/kvtorch/blob/main/benchmarks/video-native-a800.json). Run `python3 benchmarks/native_video/report.py benchmarks/video-native-a800.json` to recompute the table.
+
+## Earlier comparisons within kvtorch
+
+The following experiments compare tutorial 16 (synchronous Python or one background prefetch thread per rank) with tutorial 17. All three use KVSpace. Their launcher timers start inside the launcher and differ from the external measurements above.
+
+### High-load training
 
 The default `config.json` in both tutorials uses **16 clips per GPU, 512 channels and 256 clips per update**. Every rank calls `torch.compile(model, backend="inductor", fullgraph=True, dynamic=False)`. The run fails if any trainer records a graph count other than one. The compiled region includes normalization and the residual CNN. The loss, NCCL communication, CUDA ring protocol and optimizer remain outside the model graph.
 
@@ -41,7 +83,7 @@ With batch 16 and the C++ ring, width trials at 128, 256, 384 and 512 reached 26
 
 Training windows and hardware match across implementations within each profile. The profiles differ in width, learning rate, number of updates and batch size. Compare implementations within one profile. We hold validation fixed at 64 distinct clips in both profiles. In the high-load run the producer pads the evaluation slot to its normal size and the trainer scores only the first four entries per rank using a view.
 
-## Light-load training
+### Light-load training
 
 **The C++ ring sustained 6,013 clips/s. Python prefetch finished the short job fastest.** Choose based on whether sustained throughput, independent deployment or time to finish a short run matters most.
 
@@ -63,16 +105,6 @@ The following timing details apply to the original `config-light.json` runs with
 - `clips_s` divides 63,488 measured clips by the slowest rank's elapsed training time. `fetch_s` is the maximum cumulative time spent acquiring input on any rank. It includes synchronous decoding in the first variant and waiting for a producer in the other two. These timers can peak on different ranks.
 - `launch_s` measures the slower pod from launcher entry until all roles exit, including setup, warmup, the final global checkpoint and evaluation. Download and offline encoding happen once before the trials. Trial runs reused compiler caches.
 - NVML reports GPU and decoder activity on different engines. We sampled each physical device every 32 timed steps and averaged 31 samples per GPU. These percentages cannot be added. GPU activity includes all contexts on the device. PyTorch's allocator excludes external decoder and registered ring allocations.
-
-The split variant changes process isolation, language and memory management together. The prefetch control helps estimate the effect of overlap. All variants use KVSpace. This experiment cannot isolate KVSpace's contribution or establish a speedup over native PyTorch without KVSpace.
-
-## What a native DataLoader comparison would require
-
-The missing baseline would run one Python DDP trainer per GPU with multiple persistent `DataLoader` worker processes per trainer. Use PyTorch alone for scheduling, checkpoints and state, with the same encoded packet bytes, offsets and labels in ordinary memory-mapped files. Verify that neither kvtorch nor KVSpace is loaded.
-
-- Tune and report worker counts, FFmpeg threads, prefetch depth and CPU budgets. Measure CPU decode with pinned buffers and asynchronous H2D separately from an NVDEC worker configuration. CUDA workers need a safe process start method and explicit buffer lifetime management.
-- Keep the sample order, model, compiler, precision, optimizer, validation set and checkpoint schedule fixed. Check the actual frames and final state. Report throughput, full job time, tail latency, aggregate CPU and memory use and total device memory across processes.
-- A result from those runs would compare complete systems. To attribute a gain specifically to KVSpace, keep the C++ decoder, packing, synchronization and ring layout fixed and replace only the sharing mechanism with native CUDA IPC and host shared memory.
 
 ## Source and objective
 

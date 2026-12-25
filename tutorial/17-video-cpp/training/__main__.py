@@ -147,6 +147,7 @@ def train(run, archive, local, rank, world):
     trace = hashlib.sha256(ids.numpy())
     monitor = Telemetry(local)
     samples = []
+    durations = []
     if VARIANT == "cpp" and cfg.get("python_prefetch"):
         raise ValueError("python_prefetch requires the Python decoder")
 
@@ -177,6 +178,8 @@ def train(run, archive, local, rank, world):
                 loss.backward()
                 opt.step()
                 losses[n - start] = loss.detach()
+            if n >= first:
+                durations.append(time.perf_counter() - tick)
         torch.cuda.synchronize()
         if target > first:
             elapsed += time.perf_counter() - begin
@@ -231,6 +234,9 @@ def train(run, archive, local, rank, world):
     dist.all_reduce(rates)
     gpu, decoder = (rates / (world * max(len(samples), 1))).tolist()
     monitor.check(monitor.lib.nvmlShutdown())
+    latency = torch.tensor(durations, dtype=torch.float64, device="cuda")
+    if measured:
+        dist.all_reduce(latency, op=dist.ReduceOp.MAX)
     state_hash = hashlib.sha256()
     for key, value in sorted(
         live_training_fields(model, opt, scaler, step=total, consumed=total, accumulated=0).items()
@@ -267,6 +273,7 @@ def train(run, archive, local, rank, world):
             graphs=graphs,
             cache=digest,
             sample_ids_sha256=hashlib.sha256("".join(copies).encode()).hexdigest(),
+            max_rank_step_ms=(latency * 1000).tolist(),
             train_s=seconds,
             clips_s=rate,
             fetch_s=fetch_s,
