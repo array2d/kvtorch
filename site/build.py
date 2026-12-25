@@ -1,0 +1,286 @@
+import html
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import markdown
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = Path(__file__).resolve().parent / "public"
+TUTORIAL = ROOT / "tutorial"
+BASE = "/kvtorch/"
+REPOSITORY = "https://github.com/array2d/kvtorch"
+CJK = re.compile(r"[\u4e00-\u9fff]")
+
+STYLE = """
+:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#57606a; --line:#d0d7de;
+        --accent:#0969da; --code:#f6f8fa; --panel:#f6f8fa; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0d1117; --fg:#e6edf3; --muted:#8b949e; --line:#30363d; --accent:#4493f8;
+          --code:#161b22; --panel:#161b22; }
+}
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg);
+       font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
+a { color:var(--accent); }
+header { border-bottom:1px solid var(--line); padding:14px 24px; display:flex; gap:24px; align-items:center; }
+header a { text-decoration:none; font-weight:600; }
+nav { color:var(--muted); font-size:14px; display:flex; gap:16px; }
+main { max-width:900px; margin:0 auto; padding:32px 24px 80px; }
+h1 { font-size:30px; margin:0 0 16px; }
+h2 { font-size:22px; margin:32px 0 12px; border-bottom:1px solid var(--line); padding-bottom:6px; }
+h3 { font-size:18px; margin:26px 0 10px; }
+pre { background:var(--code); padding:14px 16px; overflow:auto; border-radius:8px; border:1px solid var(--line); }
+code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13.5px; }
+p code, li code, td code { background:var(--code); padding:1px 5px; border-radius:5px; }
+table { border-collapse:collapse; width:100%; margin:14px 0; display:block; overflow-x:auto; }
+th, td { border:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top; }
+th { background:var(--panel); }
+img { max-width:100%; height:auto; background:var(--bg); }
+.meta { color:var(--muted); font-size:14px; }
+.cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:16px; margin:20px 0; }
+.card { border:1px solid var(--line); border-radius:10px; padding:16px; background:var(--panel);
+        display:flex; flex-direction:column; gap:6px; text-decoration:none; color:var(--fg); }
+.card:hover { border-color:var(--accent); }
+.card h3 { margin:0; font-size:16px; }
+.card p { margin:0; color:var(--muted); font-size:14px; }
+.tags { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.tag { font-size:12px; border:1px solid var(--line); border-radius:999px; padding:1px 8px;
+       color:var(--muted); background:var(--bg); }
+.actions { display:flex; gap:14px; margin-top:14px; flex-wrap:wrap; }
+.actions a { border:1px solid var(--line); border-radius:8px; padding:8px 12px; text-decoration:none;
+             background:var(--panel); font-size:14px; }
+.actions a:hover { border-color:var(--accent); }
+"""
+
+MARKDOWN_EXTENSIONS = ["toc", "tables", "fenced_code", "sane_lists"]
+
+
+def slugify(text, separator="-"):
+    """GitHub-flavored heading anchor, so in-page links keep working."""
+    text = text.strip().lower()
+    text = re.sub(r"[^\w\- ]", "", text, flags=re.UNICODE)
+    return text.replace(" ", separator)
+
+
+def render(markdown_text):
+    converter = markdown.Markdown(extensions=MARKDOWN_EXTENSIONS, output_format="html5",
+                                  extension_configs={"toc": {"slugify": slugify}})
+    body = converter.convert(markdown_text)
+    return body, converter.toc_tokens
+
+
+def page(title, body, source=None):
+    language = "zh" if CJK.search(body) else "en"
+    edit = ""
+    if source is not None:
+        relative = Path(source).resolve().relative_to(ROOT).as_posix()
+        branch = os.environ.get("SITE_BRANCH", "main")
+        edit = (f'<div class="actions"><a href="{REPOSITORY}/blob/{branch}/{relative}">'
+                f'View source on GitHub</a>'
+                f'<a href="{REPOSITORY}">Repository</a></div>')
+    return f"""<!doctype html>
+<html lang="{language}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)}</title>
+<style>{STYLE}</style>
+</head>
+<body>
+<header>
+<a href="{BASE}">kvtorch</a>
+<nav><a href="{BASE}tutorials/">Tutorials</a><a href="{BASE}docs/">Docs</a>
+<a href="{REPOSITORY}">GitHub</a></nav>
+</header>
+<main>
+{body}
+{edit}
+</main>
+</body>
+</html>
+"""
+
+
+def relative_target(source: Path, target: str):
+    """Convert a link found in source into a site-absolute path."""
+    if target.startswith(("http://", "https://", "mailto:", "data:", "#")):
+        return target
+    path, _, anchor = target.partition("#")
+    resolved = (source.parent / path).resolve()
+    anchor = ("#" + slugify(anchor)) if anchor else ""
+    try:
+        relative = resolved.relative_to(ROOT)
+    except ValueError:
+        return target
+    parts = relative.parts
+    if not parts:
+        return ("/kvtorch/" + anchor) if anchor else "/kvtorch/"
+    if parts[0] == "tutorial":
+        if len(parts) == 1:
+            return "/kvtorch/tutorials/" + anchor
+        name = parts[1]
+        if len(parts) == 2 or (len(parts) == 3 and parts[2] == "README.md"):
+            return f"/kvtorch/tutorials/{name}/" + anchor
+        return f"/kvtorch/files/{relative.as_posix()}" + anchor
+    if parts[0] == "docs" and len(parts) == 2 and parts[1].endswith(".md"):
+        return f"/kvtorch/docs/{parts[1].removesuffix('.md')}.html" + anchor
+    if len(parts) == 1 and parts[0] == "README.md":
+        return "/kvtorch/" + anchor
+    return f"/kvtorch/files/{relative.as_posix()}" + anchor
+
+
+def rewrite(markdown_text, source):
+    code_spans = []
+    def hide(match):
+        code_spans.append(match.group(0))
+        return f"\x00{len(code_spans) - 1}\x00"
+    hidden = re.sub(r"```.*?```", hide, markdown_text, flags=re.S)
+    hidden = re.sub(r"`[^`\n]*`", hide, hidden)
+
+    def replace(match):
+        return f"]({relative_target(source, match.group(1))})"
+
+    rewritten = re.sub(r"\]\(([^)\s]+)\)", replace, hidden)
+    for index, block in enumerate(code_spans):
+        rewritten = rewritten.replace(f"\x00{index}\x00", block)
+    return rewritten
+
+
+def title_of(markdown_text, fallback):
+    for line in markdown_text.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    return fallback
+
+
+def summary_of(markdown_text):
+    """First prose paragraph, stripped of markdown emphasis."""
+    in_code = False
+    for block in markdown_text.split("\n\n"):
+        stripped = block.strip()
+        if not stripped or stripped.startswith(("#", "!", "|", "```", "-", ">", "[")):
+            continue
+        text = re.sub(r"\s+", " ", stripped)
+        text = re.sub(r"[`*_]", "", text)
+        return text[:200]
+    return ""
+
+
+def copy_assets():
+    """Copy everything that markdown links point at into /files."""
+    for source in sorted(TUTORIAL.rglob("*")):
+        if not source.is_file() or source.name == ".DS_Store" or source.suffix == ".pyc":
+            continue
+        relative = source.relative_to(ROOT)
+        target = OUT / "files" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    for source in sorted((ROOT / "kvtorch").glob("*.py")):
+        target = OUT / "files" / "kvtorch" / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def check_links():
+    """Every root-relative link must resolve inside the published site."""
+    import html as html_module
+    problems = []
+    for page_path in sorted(OUT.rglob("*.html")):
+        text = page_path.read_text(encoding="utf-8")
+        for match in re.finditer(r'(?:href|src)="([^"]+)"', text):
+            link = html_module.unescape(match.group(1))
+            if not link.startswith("/kvtorch/"):
+                continue
+            path, _, anchor = link.partition("#")
+            relative = path.removeprefix("/kvtorch/").rstrip("/")
+            candidate = OUT / relative if relative else OUT
+            if candidate.is_dir():
+                if not (candidate / "index.html").exists():
+                    problems.append((page_path.relative_to(OUT), link))
+            elif not candidate.exists():
+                problems.append((page_path.relative_to(OUT), link))
+            elif anchor and candidate.suffix == ".html":
+                ids = set(re.findall(r'id="([^"]+)"', candidate.read_text(encoding="utf-8")))
+                if anchor not in ids:
+                    problems.append((page_path.relative_to(OUT), link))
+    return problems
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def build():
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    OUT.mkdir(parents=True)
+    copy_assets()
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    body, _ = render(rewrite(readme, ROOT / "README.md"))
+    write(OUT / "index.html", page("kvtorch", body))
+
+    docs = sorted((ROOT / "docs").glob("*.md"))
+    cards = "".join(
+        f'<a class="card" href="/kvtorch/docs/{doc.stem}.html">'
+        f'<h3>{html.escape(title_of(doc.read_text(encoding="utf-8"), doc.stem))}</h3>'
+        f'<p>{html.escape(summary_of(doc.read_text(encoding="utf-8")))}</p></a>'
+        for doc in docs
+    )
+    write(OUT / "docs" / "index.html",
+          page("Docs", f"<h1>Docs</h1><div class=\"cards\">{cards}</div>"))
+    for doc in docs:
+        text = doc.read_text(encoding="utf-8")
+        body, _ = render(rewrite(text, doc))
+        write(OUT / "docs" / f"{doc.stem}.html", page(title_of(text, doc.stem), body))
+
+    tutorials = sorted(
+        (directory for directory in TUTORIAL.iterdir() if directory.is_dir() and not directory.name.startswith((".", "_"))),
+        key=lambda directory: int(directory.name.split("-", 1)[0]) if directory.name.split("-", 1)[0].isdigit() else 999,
+    )
+    cards = ""
+    for directory in tutorials:
+        readme = directory / "README.md"
+        text = readme.read_text(encoding="utf-8") if readme.exists() else ""
+        title = title_of(text, directory.name)
+        summary = summary_of(text)
+        roles = [role.name for role in sorted(directory.iterdir())
+                 if role.is_dir() and (role / "__main__.py").exists()]
+        tags = "".join(f'<span class="tag">{html.escape(role)}</span>' for role in roles)
+        cards += (f'<a class="card" href="/kvtorch/tutorials/{directory.name}/">'
+                  f'<h3>{html.escape(title)}</h3><p>{html.escape(summary)}</p>'
+                  f'<div class="tags">{tags}</div></a>')
+    write(OUT / "tutorials" / "index.html",
+          page("Tutorials", f"<h1>Tutorials</h1><p class=\"meta\">Discovered from <code>tutorial/</code>.</p>"
+                            f"<div class=\"cards\">{cards}</div>"))
+
+    for directory in tutorials:
+        readme = directory / "README.md"
+        if readme.exists():
+            text = readme.read_text(encoding="utf-8")
+            body, _ = render(rewrite(text, readme))
+        else:
+            members = [path.relative_to(directory).as_posix() for path in sorted(directory.rglob("*"))
+                       if path.is_file() and path.name != ".DS_Store"]
+            listing = "".join(f"<li><code>{html.escape(member)}</code></li>" for member in members)
+            body = (f"<h1>{html.escape(directory.name)}</h1>"
+                    f"<p class=\"meta\">This tutorial directory has no README yet. "
+                    f"Files present:</p><ul>{listing}</ul>")
+        write(OUT / "tutorials" / directory.name / "index.html",
+              page(title_of(readme.read_text(encoding="utf-8") if readme.exists() else directory.name, directory.name), body))
+
+    write(OUT / ".nojekyll", "")
+    problems = check_links()
+    for page_path, link in problems:
+        print(f"warning: broken link in {page_path}: {link}", file=sys.stderr)
+    print(f"site: {len(docs)} docs, {len(tutorials)} tutorials, "
+          f"{len(problems)} broken links -> {OUT}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(build())

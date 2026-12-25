@@ -1,0 +1,50 @@
+name: Pages
+
+on:
+  push:
+    branches: [main, feat/1]
+    paths:
+      - README.md
+      - docs/**
+      - tutorial/**
+      - kvtorch/*.py
+      - site/**
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install markdown==3.9
+      - name: Build site
+        env:
+          SITE_BRANCH: ${{ github.ref_name }}
+        run: python3 site/build.py
+      - uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: site/public
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1
