@@ -1,29 +1,33 @@
 """Check one pod's final FSDP snapshot. Compare replays only at matching global ranks."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import importlib
 import json
 import math
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
 
-from tutorial.common import shards
-from tutorial.common.cluster import rank_root, settings
 from kvtorch.config import read_config
-from tutorial.common.fsdp import batches, schema
 from kvtorch.kvspace import connect, load_counter
 from kvtorch.kvtorch import _value
 
 
 def inspect(run, full=False, workers=1):
-    cfg, job = settings(run)
+    with connect(run) as source:
+        cfg = read_config(source, "/configuration/")
+        job = read_config(source, "/job/")
+    example = cfg["tutorial"]
+    if not example.split("-")[0].isdigit() or "." in example or "/" in example:
+        raise ValueError("invalid tutorial name")
     step = cfg["steps"]
     world = job["pods"] * cfg["workers_per_pod"]
     first = job["pod"] * cfg["workers_per_pod"]
     ranks = list(range(first, first + cfg["workers_per_pod"]))
-    shapes = schema(cfg)
-    _, order = batches(run, cfg, world)
+    shards = importlib.import_module(f"tutorial.{example}.training.__main__")
+    shapes = shards.schema(cfg)
+    _, order = shards.batches(run, cfg, world)
     assert order.unique().numel() == order.numel()
     archive = run.parents[1] / "archive"
     snapshot = f"{job['session']}-{step}"
@@ -34,7 +38,7 @@ def inspect(run, full=False, workers=1):
         for counter in ("requested", "saved", "committed"):
             assert load_counter(source, "/control/" + counter) == step
         for rank in ranks:
-            root = rank_root(job["pod"], rank)
+            root = shards.rank_root(job["pod"], rank)
             assert load_counter(source, root + "published") == step
             assert math.isfinite(_value(source, root + "loss").item())
             assert torch.equal(_value(source, root + "sample"), order[-1, rank])

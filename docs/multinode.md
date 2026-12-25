@@ -13,7 +13,7 @@ Pick a [tutorial](roles.md#training-methods) and use its roles and `config.json`
     checkpoint   training -- NCCL -- training   checkpoint
 ```
 
-Each pod has its own shared memory. Only [pod_control](../tutorial/common/pod_control.py) talks to the coordinator. It writes the startup configuration and checkpoint targets into local KVSpace. [Control records](control.md) are JSON, capped at 16 KiB each. Training processes manage DDP or FSDP2 directly. Samples, CUDA handles and tensor contents stay off the control channel.
+Each pod has its own shared memory. Only [the local controller](../tutorial/5-dpo/control/) talks to the coordinator. It writes the startup configuration and checkpoint targets into local KVSpace. [Control records](control.md) are JSON, capped at 16 KiB each. Training processes manage DDP or FSDP2 directly. Samples, CUDA handles and tensor contents stay off the control channel.
 
 ## Prepare each machine
 
@@ -33,30 +33,30 @@ job=trial-dpo
 root="$PWD/jobs/$job"
 ```
 
-On each pod, download and verify the data once. For another tutorial, change `t`, `job` and the dataset name together. Omit the name to download all thirteen. The [loader](../tutorial/common/datasets.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
+On each pod, download and verify the data once. For another tutorial, set `t` and `job` before defining `root`. Use its own download command. Tutorial 8 uses `synthesizer`, tutorial 10 uses `training` and the others use `dataloader`. The [loader](../tutorial/5-dpo/dataloader/__main__.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
 
 ```sh
-python3 -m tutorial.common.datasets --download semeion
+python3 "$t/dataloader" --download
 ```
 
 ## Launch
 
-Start one [coordinator](../tutorial/common/coordinator.py) on pod 0.
+Start one [coordinator](../tutorial/5-dpo/coordinator/__main__.py) on pod 0.
 
 ```sh
-python3 -m tutorial.common.coordinator "$root/control" --host "$host" --job "$job" \
+python3 "$t/coordinator" "$root/control" --host "$host" --job "$job" \
   --pods 2 --config "$t/config.json" --targets 1 2
 ```
 
-In a separate terminal on each machine, start the [launcher](../tutorial/common/launch.py). Set `pod=1` on the second machine. Use the same `job`, `host` and tutorial in all terminals.
+In a separate terminal on each machine, start the [launcher](../tutorial/5-dpo/launch/__main__.py). Set `pod=1` on the second machine. Use the same `job`, `host` and tutorial in all terminals.
 
 ```sh
 pod=0
-python3 -m tutorial.common.launch "$root/pod-$pod" --roles "$t" --host "$host" \
+python3 "$t/launch" "$root/pod-$pod" --roles "$t" --host "$host" \
   --job "$job" --pod "$pod" --ddp "$host:29511"
 ```
 
-Each role can be checked out independently. Override paths with options such as `--training /repos/trainer` or `--reference /repos/scorer`. Roles share the local mount and locks. In tutorials 1–9 the holder, sampler, archiver and local training leader also need the same visible GPU 0, user and network namespace.
+Each role can be checked out independently. The launcher starts processes under `--roles`. Override paths with `--control /repos/controller` or options such as `--training /repos/trainer` or `--reference /repos/scorer`. Roles share the local mount and locks. In tutorials 1–9 the holder, sampler, archiver and local training leader also need the same visible GPU 0, user and network namespace.
 
 The coordinator prints `global checkpoint=1 pods=2` and then `global checkpoint=2 pods=2`. For interactive control, replace `--targets 1 2` with `--manual` and enter increasing step numbers through the final step. The group waits between requests. The store timeout defaults to 120 seconds. Override it on the coordinator and both launchers with `--store-timeout`. The launcher defaults to a 180-second total deadline, adjustable with `--timeout`.
 

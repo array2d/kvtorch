@@ -12,8 +12,10 @@ Use [UCI Wine Quality](https://archive.ics.uci.edu/dataset/186) with [config.jso
 t=tutorial/10-host
 job=trial-wine
 root="$PWD/jobs/$job"
-python3 -m tutorial.common.datasets --download wine
+python3 "$t/training" --download
 ```
+
+This example includes its own [coordinator](coordinator/), [pod controller](control/) and [launcher](launch/). Each role can run from a separate checkout.
 
 Run the [coordinator and launchers](../../docs/multinode.md#launch) with those variables. With 32 examples per rank and 1 microbatch per update, the job processes 1,024 distinct examples and commits steps 1 and 2. Use the [global restart procedure](../../docs/multinode.md#resume-and-failure-boundaries) after a pod failure.
 

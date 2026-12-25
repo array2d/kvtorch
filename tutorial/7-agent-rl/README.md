@@ -14,8 +14,10 @@ Use [UCI Libras Movement](https://archive.ics.uci.edu/dataset/181) with [config.
 t=tutorial/7-agent-rl
 job=trial-libras
 root="$PWD/jobs/$job"
-python3 -m tutorial.common.datasets --download libras
+python3 "$t/dataloader" --download
 ```
+
+This example includes its own [coordinator](coordinator/), [pod controller](control/) and [launcher](launch/). Each role can run from a separate checkout.
 
 Run the [coordinator and launchers](../../docs/multinode.md#launch) with those variables. With 4 examples per rank and 2 microbatches per update, the job processes 256 distinct examples and commits steps 1 and 2. Use the [global restart procedure](../../docs/multinode.md#resume-and-failure-boundaries) after a pod failure.
 

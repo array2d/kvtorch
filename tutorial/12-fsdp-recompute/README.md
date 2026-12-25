@@ -14,9 +14,11 @@ Use the [environment setup](../../docs/multinode.md#prepare-each-machine) in eac
 t=tutorial/12-fsdp-recompute
 job=trial-austen
 root="/ephstorage/kvtorch-data/runs/$job"
-python3 -m tutorial.common.datasets --download austen
-python3 -m tutorial.common.fsdp "$t/config.json" --pods 2
+python3 "$t/dataloader" --download
+python3 "$t/training" --plan "$t/config.json" --pods 2
 ```
+
+This example includes its own [coordinator](coordinator/), [pod controller](control/) and [launcher](launch/). Each role can run from a separate checkout.
 
 Use these variables with the [coordinator and launcher commands](../../docs/multinode.md#launch). The [default configuration](config.json) uses eight GPUs per pod, four windows of 512 bytes per rank and two optimizer updates. Each checkpoint requires all 16 shards. Inspect the final snapshot on each pod with the launcher's exact `run=` directory.
 

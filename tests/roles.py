@@ -13,6 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check_imports(role, *, core=False):
+    local = {p.stem for p in role.iterdir() if p.is_dir() or p.suffix == ".py"}
+    libraries = {"kvtorch", "kvspace", "deepx_heap_cuda", "torch"}
+    if not core:
+        libraries.update({"numpy", "torchvision"})
+    allowed = sys.stdlib_module_names | local | libraries
     for file in role.rglob("*.py"):
         for node in ast.walk(ast.parse(file.read_text())):
             if isinstance(node, ast.ImportFrom):
@@ -26,14 +31,22 @@ def check_imports(role, *, core=False):
             else:
                 continue
             for name in modules:
-                root, _, rest = name.partition(".")
-                if root == "tutorial" and (core or rest.split(".")[0] != "common"):
+                root = name.partition(".")[0]
+                if root == "tutorial" or root not in allowed:
                     raise AssertionError(f"{file}:{node.lineno} imports {name}")
-                if core and root in ("numpy", "torchvision"):
-                    raise AssertionError(f"{file}:{node.lineno} needs a tutorial dependency")
 
 
 def check_all():
+    for example in (ROOT / "tutorial").iterdir():
+        if example.is_dir() and example.name != "__pycache__":
+            assert not example.is_symlink() and example.name.split("-")[0].isdigit(), example
+            for source in example.rglob("*.py"):
+                if source == example / "__init__.py" and not source.read_text().strip():
+                    continue
+                role = example / source.relative_to(example).parts[0]
+                assert (role / "__main__.py").is_file(), source
+            for role in ("control", "coordinator", "launch", "training", "checkpoint"):
+                assert (example / role / "__main__.py").is_file(), (example, role)
     entries = sorted((ROOT / "tutorial").glob("*/*/__main__.py"))
     with tempfile.TemporaryDirectory() as tmp:
         sandbox = Path(tmp)
@@ -48,17 +61,15 @@ def check_all():
                         "for p in pathlib.Path('kvtorch').glob('*.py')]", sandbox],
                        cwd=sandbox, check=True, timeout=60)
         print("PASS standalone core imports without any tutorial code")
-        common = ROOT / "tutorial/common"
-        check_imports(common)
-        shutil.copytree(common, sandbox / "tutorial/common")
         # No numbered example is on sys.path. Each role gets a fresh process.
         for entry in entries:
+            assert not any(p.is_symlink() for p in [entry.parent, *entry.parent.rglob("*")])
             check_imports(entry.parent)
             with tempfile.TemporaryDirectory(dir=sandbox) as isolated:
                 shutil.copytree(entry.parent, Path(isolated) / "role")
                 subprocess.run([sys.executable, "-I", "-B", "-c",
                                 "import sys, runpy; sys.path.insert(0, sys.argv[1]); "
-                                "runpy.run_path('role', run_name='isolated_role')", sandbox],
+                                "sys.modules['tutorial'] = None; runpy.run_path('role', run_name='isolated_role')", sandbox],
                                cwd=isolated, check=True, timeout=60)
         print(f"PASS isolated imports for {len(entries)} roles")
         env = dict(os.environ, PYTHONPATH=str(sandbox))

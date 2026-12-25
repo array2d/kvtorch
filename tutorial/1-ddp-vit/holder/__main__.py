@@ -1,20 +1,63 @@
 import argparse
 import signal
-import sys
 from pathlib import Path
 from threading import Event
 
 import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
-from tutorial.common import cluster
+from kvtorch.config import read_config
 from kvtorch.kvspace import connect
 from kvtorch.kvtorch import (
-    batch_field, initialize_adamw, live_training_fields, own_device_storage, read_state,
-    reserve_device, reserve_ring, reserve_state, scalars, write_tensor,
+    batch_field,
+    initialize_adamw,
+    live_training_fields,
+    own_device_storage,
+    read_frozen_parameters,
+    read_state,
+    reserve_device,
+    reserve_ring,
+    reserve_state,
+    scalars,
+    write_tensor,
 )
 
+
+def settings(run):
+    with connect(run) as space:
+        return read_config(space, "/configuration/"), read_config(space, "/job/")
+
+
+def initialize_vision(directory, archive, defaults, initial, initialize, *, frozen=False):
+    cfg, job = settings(directory.parent)
+    architecture = cfg["model"]
+    params = dict(defaults, seed=cfg["seed"], local_batch=cfg["batch"], processes=cfg["workers_per_pod"],
+                  epochs=1, accumulation=cfg["accumulation"], batches_per_epoch=cfg["steps"] * cfg["accumulation"],
+                  learning_rate=cfg["lr"], shared_device=False, mixed_precision=False, compiled=False,
+                  pod=job["pod"], pods=job["pods"])
+    if "noise_scale" in cfg:
+        params["noise_scale"] = cfg["noise_scale"]
+    restore = job["restore"]
+    extra = {}
+    if restore["step"]:
+        with connect(archive / restore["snapshot"]) as saved:
+            expected = dict(job=job["job"], config=cfg, pods=job["pods"], pod=job["pod"], **restore)
+            if read_config(saved, "/checkpoint/") != expected:
+                raise ValueError("wrong checkpoint")
+            fields = read_state(saved, "training")
+            if (fields["step"].item() != restore["step"] or
+                    fields["consumed"].item() != restore["step"] * cfg["accumulation"]):
+                raise ValueError("wrong training cursor")
+            if frozen:
+                extra["frozen"] = read_frozen_parameters(saved)
+    else:
+        fields = initial(params, architecture)
+    initialize(directory, params, architecture, fields, **extra)
+
+
 MODEL = dict(image_size=8, patch_size=4, num_layers=1, num_heads=2, hidden_dim=16, mlp_dim=32, num_classes=4)
+
+
 CONFIGURATION = dict(local_batch=32, accumulation=2, batches_per_epoch=8, epochs=4,
                      learning_rate=0.04, seed=117, ring_capacity=4)
 
@@ -86,7 +129,7 @@ if __name__ == "__main__":
     parser.add_argument("--mixed-precision", action="store_true")
     arguments = parser.parse_args()
     if arguments.cluster:
-        cluster.initialize_vision(arguments.directory, arguments.cluster, CONFIGURATION, initial_state,
+        initialize_vision(arguments.directory, arguments.cluster, CONFIGURATION, initial_state,
                                   initialize)
     elif arguments.hold_only:
         if arguments.shared_device or arguments.compiled or arguments.mixed_precision:

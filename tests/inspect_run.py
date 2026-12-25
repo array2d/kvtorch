@@ -1,15 +1,14 @@
 """Inspect a dataset run with checkpoints at step 1 and the final step. Compare the printed archive digest across pods."""
 import argparse
 import hashlib
+import importlib
 import json
 import math
 from pathlib import Path
 
 import torch
 
-from tutorial.common.cluster import rank_root, settings
 from kvtorch.config import read_config
-from tutorial.common.datasets import indices, load
 from kvtorch.kvspace import connect, load_counter, published_number
 from kvtorch.kvtorch import _value, read_state
 
@@ -24,15 +23,24 @@ def leaves(space, root="/"):
 
 
 def inspect(run, dump=None):
-    cfg, job = settings(run)
+    with connect(run) as source:
+        cfg = read_config(source, "/configuration/")
+        job = read_config(source, "/job/")
+    example = cfg["tutorial"]
+    if not example.split("-")[0].isdigit() or "." in example or "/" in example:
+        raise ValueError("invalid tutorial name")
     if "dataset" not in cfg or cfg["steps"] < 2 or job["restore"]["step"] > 1:
         raise ValueError("expected a dataset run with targets 1 and final, optionally resumed at 1")
     count = cfg["steps"] * cfg.get("accumulation", 1)
     workers = cfg["workers_per_pod"]
     pod = job["pod"]
     world = workers * job["pods"]
-    rows, _ = load(cfg["dataset"])
-    batches = indices(len(rows), cfg["seed"], world, cfg["batch"], count)
+    role = "synthesizer" if example == "8-synthetic-data" else "dataloader"
+    module = "training.distributed_train" if example == "10-host" else role + ".__main__"
+    loader = importlib.import_module(f"tutorial.{example}.{module}")
+    rank_root = importlib.import_module(f"tutorial.{example}.control.__main__").rank_root
+    rows, _ = loader.load_dataset(cfg["dataset"])
+    batches = loader.indices(len(rows), cfg["seed"], world, cfg["batch"], count)
     assert batches.unique().numel() == batches.numel()
     tree = {}
     with connect(run) as space:

@@ -43,9 +43,9 @@ The first thirteen rows link to runnable examples. Each supports [multinode trai
 
 ## Deploy roles independently
 
-Each numbered tutorial is a collection of independent repositories. Copy a role directory anywhere. Roles use kvtorch, KVSpace, PyTorch and their own runtime dependencies. Roles that need datasets, cluster coordination or FSDP support can install the [shared tutorial runtime](../tutorial/common/) separately. No role imports another role or numbered tutorial.
+Each numbered tutorial is a collection of independent repositories. Copy a role directory anywhere. Roles use kvtorch, KVSpace, PyTorch and their own runtime dependencies. Each role owns its implementation, including any data decoding, control protocol or shard validation it needs. This intentional duplication lets teams release roles independently. No role imports another role or tutorial.
 
-The core library has no dependency on the tutorial runtime. Arrows in the diagrams represent runtime data flow. Run `make test-roles` to check core and role isolation and exercise separate CPU trainer and reader deployments.
+The core library runs without the tutorials. Arrows in the diagrams represent runtime data flow. Run `make test-roles` to check core and role isolation and exercise separate CPU trainer and reader deployments.
 
 The boundary works when producers agree on keys, types, meanings, order and publication timing. Changing a data source affects Input. Replacing a frozen model with cached scores affects Loss. Changing archive frequency affects State. Revisit Training when the objective, update rule or input semantics change.
 

@@ -1,21 +1,104 @@
 """One DDP process per GPU. Only the local leader publishes replicated state."""
+
+import hashlib
+import io
 import math
+import os
 import sys
+import tempfile
 from datetime import timedelta
 from pathlib import Path
+from urllib.request import urlopen
+from zipfile import ZipFile
 
+import numpy as np
 import torch
 import torch.distributed as dist
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 
-from tutorial.common.cluster import report
-from tutorial.common.datasets import indices, load
 from kvtorch.config import read_config
-from kvtorch.kvspace import connect, exclusive, published_number, store_counter, watch_reach
-from kvtorch.kvtorch import (
-    commit_state, initialize_adamw, live_training_fields, read_state, reserve_state, restore_adamw,
+from kvtorch.kvspace import (
+    connect,
+    exclusive,
+    published_number,
+    store_counter,
+    watch_reach,
 )
+from kvtorch.kvtorch import (
+    _value,
+    commit_state,
+    initialize_adamw,
+    live_training_fields,
+    read_state,
+    reserve_state,
+    restore_adamw,
+)
+
+FILES = {
+    "wine": ("https://archive.ics.uci.edu/static/public/186/wine+quality.zip",
+        "3ed56667f4b828242bd732d7d1dd7f2861e54432239d7fa63877014cbb0304d4"),
+}
+
+
+def raw(key, download=False):
+    folder = Path(os.environ["KVTORCH_DATA"]) / "raw"
+    path = folder / key
+    url, digest = FILES[key]
+    if not path.exists() and download:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            source = Path(temp) / key
+            with urlopen(url, timeout=120) as response:
+                source.write_bytes(response.read())
+            if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+                raise ValueError(f"unexpected download: {url}")
+            source.replace(path)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError(f"unexpected dataset content: {path}")
+    return path
+
+
+def table(key, member, delimiter=",", skip=0):
+    with ZipFile(raw(key)) as data:
+        return torch.from_numpy(np.loadtxt(io.BytesIO(data.read(member)), dtype=np.float32,
+                                           delimiter=delimiter, skiprows=skip))
+
+
+def load_dataset(key):
+    if key != "wine":
+        raise ValueError(key)
+    data = table(key, "winequality-red.csv", ";", 1)
+    x = data[:, :-1]
+    return (x - x.mean(0)) / x.std(0), data[:, -1:]
+
+
+def indices(count, seed, world, batch, steps):
+    if batch * world * steps > count:
+        raise ValueError(f"need {batch * world * steps} distinct examples, only {count} available")
+    ids = torch.randperm(count, generator=torch.Generator().manual_seed(seed))
+    return ids[:batch * world * steps].view(steps, world, batch)
+
+
+def rank_root(pod, rank):
+    return f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
+
+
+def report(run, local, number, sample, loss, pod=None):
+    value = loss.detach().float().item()
+    if not math.isfinite(value):
+        raise ValueError("non-finite rank loss")
+    rank = dist.get_rank()
+    if pod is None:
+        pod = rank // int(os.environ["LOCAL_WORLD_SIZE"])
+    root = rank_root(pod, rank)
+    # Readers use the same local connection lock. Publish only after all fields are ready.
+    with connect(run) as space:
+        if _value(space, root + "local").item() != local:
+            raise ValueError("local rank mismatch")
+        _value(space, root + "sample").copy_(sample)
+        _value(space, root + "loss").fill_(value)
+        store_counter(space, root + "published", number)
 
 
 def create_model(cfg, device):
@@ -32,7 +115,7 @@ def train(run, archive, cfg, job, local_rank, device):
     rank, world = dist.get_rank(), dist.get_world_size()
     leader = local_rank == 0
     if "dataset" in cfg:
-        features, targets = load(cfg["dataset"])
+        features, targets = load_dataset(cfg["dataset"])
         order = indices(len(features), cfg["seed"], world, cfg["batch"], cfg["steps"])
     torch.manual_seed(cfg["seed"])
     model = create_model(cfg, device)

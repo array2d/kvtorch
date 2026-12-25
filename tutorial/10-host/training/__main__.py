@@ -12,8 +12,12 @@ from kvtorch.activations import saved_tensors
 from kvtorch.config import read_config, write_config
 from kvtorch.kvspace import connect, published_number
 from kvtorch.kvtorch import (
-    copy_tensor, initialize_adamw, live_training_fields, publishing_state,
-    read_state, reserve_state,
+    copy_tensor,
+    initialize_adamw,
+    live_training_fields,
+    publishing_state,
+    read_state,
+    reserve_state,
 )
 
 
@@ -151,7 +155,11 @@ def main():
 
 
 if __name__ == "__main__":
-    if os.environ.get("KVTORCH_CLUSTER"):
+    if sys.argv[1:] == ["--download"]:
+        from distributed_train import FILES, raw
+        for name in FILES:
+            print(raw(name, download=True))
+    elif os.environ.get("KVTORCH_CLUSTER"):
         from distributed_train import main as distributed_main
         distributed_main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
     else:

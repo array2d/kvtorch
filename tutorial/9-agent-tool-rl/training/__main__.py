@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 from contextlib import ExitStack
@@ -5,16 +6,73 @@ from datetime import timedelta
 from pathlib import Path
 
 import torch
+import torch.distributed as dist
 import torch.distributed as distributed
 from torch.nn.parallel import DistributedDataParallel
 from torchvision.models.vision_transformer import VisionTransformer
 
-from tutorial.common import cluster
-from kvtorch.kvspace import connect, exclusive, load_counter, published_number, store_counter, watch, watch_reach
-from kvtorch.kvtorch import (
-    RegisteredAdamW, commit_state, read_ring, read_state,
-    read_training_state, restore_adamw, scalars, training_progress,
+from kvtorch.kvspace import (
+    connect,
+    exclusive,
+    load_counter,
+    published_number,
+    store_counter,
+    watch,
+    watch_reach,
 )
+from kvtorch.kvtorch import (
+    RegisteredAdamW,
+    _value,
+    commit_state,
+    read_ring,
+    read_state,
+    read_training_state,
+    restore_adamw,
+    scalars,
+    training_progress,
+)
+
+
+def rank_root(pod, rank):
+    return f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
+
+
+def report(run, local, number, sample, loss, pod=None):
+    value = loss.detach().float().item()
+    if not math.isfinite(value):
+        raise ValueError("non-finite rank loss")
+    rank = dist.get_rank()
+    if pod is None:
+        pod = rank // int(os.environ["LOCAL_WORLD_SIZE"])
+    root = rank_root(pod, rank)
+    # Readers use the same local connection lock. Publish only after all fields are ready.
+    with connect(run) as space:
+        if _value(space, root + "local").item() != local:
+            raise ValueError("local rank mismatch")
+        _value(space, root + "sample").copy_(sample)
+        _value(space, root + "loss").fill_(value)
+        store_counter(space, root + "published", number)
+
+
+def ready(directory, local, network, begin, image_size):
+    if begin:
+        # Our fixed ViTs have no mutable buffers. Rebuild DDP buckets before
+        # replay so gradient reductions follow the uninterrupted order.
+        if any(p.grad is not None for p in network.parameters()):
+            raise ValueError("cluster recovery requires an optimizer boundary")
+        with torch.random.fork_rng(devices=[local]):
+            network(torch.zeros(1, 3, image_size, image_size, device=f"cuda:{local}")).sum().backward()
+        network.zero_grad(set_to_none=True)
+    dist.barrier(device_ids=[local])
+    if local == 0:
+        with connect(Path(directory).parent) as space:
+            store_counter(space, "/control/ready", 1)
+
+
+def vision_report(directory, local, number, partition, loss, ring):
+    with connect(directory) as space:
+        ids = read_ring(space, ring, number, ("sample",))["sample"][partition]
+    report(Path(directory).parent, local, number, ids, loss)
 
 
 def admit(directory, number, rank):
@@ -77,7 +135,7 @@ def train(directory, device, rank, settings):
     partition = slice(rank * batch, (rank + 1) * batch)
     multi = "pods" in settings
     if multi:
-        cluster.ready(directory, rank, network, begin, architecture["image_size"])
+        ready(directory, rank, network, begin, architecture["image_size"])
     total = settings["epochs"] * settings["batches_per_epoch"]
     print(f"rank={rank} resume={begin} learning_rate={optimizer.param_groups[0]['lr']}", flush=True)
     for number in range(begin + 1, total + 1):
@@ -108,7 +166,7 @@ def train(directory, device, rank, settings):
             metrics = optimizer.batch_metrics(number, scaler) if rank == 0 else torch.empty(2, device=device)
             torch.stack((reward.mean(), loss.detach()), out=metrics)
             if multi:
-                cluster.vision_report(directory, rank, number, partition, loss, "dataloader")
+                vision_report(directory, rank, number, partition, loss, "dataloader")
             distributed.all_reduce(metrics)
             metrics /= distributed.get_world_size()
             if rank == 0:

@@ -1,19 +1,124 @@
 import argparse
+import hashlib
+import os
 import signal
+import tempfile
 from pathlib import Path
 from threading import Event
+from urllib.request import urlopen
 
+import numpy as np
 import torch
+from torch.nn.functional import interpolate
 from torchvision.models.vision_transformer import VisionTransformer
 
-from tutorial.common import cluster
+from kvtorch.config import read_config
 from kvtorch.kvspace import connect
 from kvtorch.kvtorch import (
-    batch_field, frozen_parameters, initialize_adamw, live_training_fields, own_device_storage, read_frozen_parameters, read_state,
-    reserve_device, reserve_ring, reserve_state, scalars, write_tensor,
+    batch_field,
+    frozen_parameters,
+    initialize_adamw,
+    live_training_fields,
+    own_device_storage,
+    read_frozen_parameters,
+    read_state,
+    reserve_device,
+    reserve_ring,
+    reserve_state,
+    scalars,
+    write_tensor,
 )
 
+FILES = {
+    "mnist": ("https://storage.googleapis.com/tensorflow/tf-keras-datasets/mnist.npz",
+        "731c5ac602752760c8e48fbffcf8c3b850d9dc2a2aedcf2cc48468fc17b673d1"),
+}
+
+
+def raw(key, download=False):
+    folder = Path(os.environ["KVTORCH_DATA"]) / "raw"
+    path = folder / key
+    url, digest = FILES[key]
+    if not path.exists() and download:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            source = Path(temp) / key
+            with urlopen(url, timeout=120) as response:
+                source.write_bytes(response.read())
+            if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+                raise ValueError(f"unexpected download: {url}")
+            source.replace(path)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError(f"unexpected dataset content: {path}")
+    return path
+
+
+def load_dataset(key):
+    if key != "mnist":
+        raise ValueError(key)
+    with np.load(raw(key), allow_pickle=False) as data:
+        return torch.from_numpy(data["x_train"]), torch.from_numpy(data["y_train"]).long()
+
+
+def image_batch(images, ids, size):
+    batch = images[ids]
+    if batch.dtype == torch.uint8:
+        batch = batch.float() / 255
+    if batch.ndim == 3:
+        batch = batch[:, None]
+    batch = interpolate(batch, size=(size, size), mode="bilinear", align_corners=False)
+    return batch.expand(-1, 3, -1, -1).contiguous()
+
+
+def settings(run):
+    with connect(run) as space:
+        return read_config(space, "/configuration/"), read_config(space, "/job/")
+
+
+def teacher(model, cfg):
+    # Fit the frozen teacher on a deterministic prefix of the training split.
+    images, labels = load_dataset(cfg["dataset"])
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001, foreach=False)
+    for ids in torch.arange(256).split(32):
+        optimizer.zero_grad(set_to_none=True)
+        logits = model(image_batch(images, ids, cfg["model"]["image_size"]))
+        torch.nn.functional.cross_entropy(logits, labels[ids]).backward()
+        optimizer.step()
+    return {"parameter." + k: v.detach() for k, v in model.named_parameters()}
+
+
+def initialize_vision(directory, archive, defaults, initial, initialize, *, frozen=False, teacher_model=None):
+    cfg, job = settings(directory.parent)
+    architecture = cfg["model"]
+    params = dict(defaults, seed=cfg["seed"], local_batch=cfg["batch"], processes=cfg["workers_per_pod"],
+                  epochs=1, accumulation=cfg["accumulation"], batches_per_epoch=cfg["steps"] * cfg["accumulation"],
+                  learning_rate=cfg["lr"], shared_device=False, mixed_precision=False, compiled=False,
+                  pod=job["pod"], pods=job["pods"])
+    if "noise_scale" in cfg:
+        params["noise_scale"] = cfg["noise_scale"]
+    restore = job["restore"]
+    extra = {}
+    if restore["step"]:
+        with connect(archive / restore["snapshot"]) as saved:
+            expected = dict(job=job["job"], config=cfg, pods=job["pods"], pod=job["pod"], **restore)
+            if read_config(saved, "/checkpoint/") != expected:
+                raise ValueError("wrong checkpoint")
+            fields = read_state(saved, "training")
+            if (fields["step"].item() != restore["step"] or
+                    fields["consumed"].item() != restore["step"] * cfg["accumulation"]):
+                raise ValueError("wrong training cursor")
+            if frozen:
+                extra["frozen"] = read_frozen_parameters(saved)
+    else:
+        fields = initial(params, architecture)
+        if teacher_model:
+            extra["frozen"] = teacher(teacher_model(**architecture), cfg)
+    initialize(directory, params, architecture, fields, **extra)
+
+
 MODEL = dict(image_size=8, patch_size=4, num_layers=1, num_heads=2, hidden_dim=16, mlp_dim=32, num_classes=4)
+
+
 CONFIGURATION = dict(local_batch=32, accumulation=2, batches_per_epoch=8, epochs=4,
                      learning_rate=0.04, seed=117, ring_capacity=4, temperature=2.0)
 
@@ -98,7 +203,7 @@ if __name__ == "__main__":
     parser.add_argument("--mixed-precision", action="store_true")
     arguments = parser.parse_args()
     if arguments.cluster:
-        cluster.initialize_vision(arguments.directory, arguments.cluster, CONFIGURATION, initial_state,
+        initialize_vision(arguments.directory, arguments.cluster, CONFIGURATION, initial_state,
                                   initialize, frozen=True, teacher_model=VisionTransformer)
     elif arguments.hold_only:
         if arguments.shared_device or arguments.compiled or arguments.mixed_precision:

@@ -1,17 +1,19 @@
 """CPU checks for FSDP geometry, mixed dtypes and immutable shard recovery."""
+import importlib
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import torch
-from tutorial.common import shards
-from tutorial.common.fsdp import plan, ShardAdamW
+
 from kvtorch.kvspace import connect
 from kvtorch.kvtorch import _value
 
 ROOT = Path(__file__).resolve().parents[1]
+shards = importlib.import_module("tutorial.13-fsdp-offload.training.__main__")
+plan, ShardAdamW = shards.plan, shards.ShardAdamW
 CONFIG = json.loads((ROOT / "tutorial/13-fsdp-offload/config.json").read_text())
 
 
@@ -67,7 +69,7 @@ class ShardTest(unittest.TestCase):
             with connect(path) as space, self.assertRaises(FileNotFoundError):
                 shards.validate(space, meta, {"head.weight": (4, 2)})
 
-    @patch("tutorial.common.fsdp.local_view", side_effect=lambda tensor, *args: tensor.detach())
+    @patch.object(shards, "local_view", side_effect=lambda tensor, *args: tensor.detach())
     def test_local_update(self, _):
         torch.manual_seed(91)
         for dtype in (torch.float32, torch.bfloat16):

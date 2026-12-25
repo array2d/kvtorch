@@ -1,21 +1,22 @@
 """Exercise actual TCPStore coordination, local KVSpaces and separate DDP traffic."""
 import json
 import os
-from pathlib import Path
+import runpy
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 import torch
 
 from kvtorch.config import read_config
-from tutorial.common.control import Control
 from kvtorch.kvspace import connect, load_counter, published_number
 from kvtorch.kvtorch import read_state
 
 TUTORIAL = Path(__file__).resolve().parents[1] / "tutorial" / "10-host"
+Control = runpy.run_path(str(TUTORIAL / "coordinator"))["Control"]
 HOST = "127.0.0.1"
 
 
@@ -80,7 +81,7 @@ def attempt(root, name, *, crash=False, resume=False):
     try:
         for directory in dirs:
             directory.parent.mkdir(parents=True, exist_ok=True)
-        server = start("coord", "-m", "tutorial.common.coordinator", coord, "--host", HOST, "--port", "0",
+        server = start("coord", TUTORIAL / "coordinator", coord, "--host", HOST, "--port", "0",
                        "--job", "trial", "--pods", "2", "--config", config, "--manual",
                        *(["--resume"] if resume else []))
         log = root / f"{name}-coord.log"
@@ -90,7 +91,7 @@ def attempt(root, name, *, crash=False, resume=False):
             sock.bind((HOST, 0))
             endpoint = f"{HOST}:{sock.getsockname()[1]}"
         for i, directory in enumerate(dirs):
-            start(f"control-{i}", "-m", "tutorial.common.pod_control", directory, "--host", HOST,
+            start(f"control-{i}", TUTORIAL / "control", directory, "--host", HOST,
                   "--port", port, "--job", "trial", "--pod", str(i))
         wait_for(lambda: all((d / "configured").exists() for d in dirs))
         for i, directory in enumerate(dirs):
