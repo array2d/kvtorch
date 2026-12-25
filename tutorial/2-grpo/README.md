@@ -1,11 +1,13 @@
 # GRPO：组内相对优势的策略优化
 
-数据加载、采样、训练组、检查点四个角色分别从 [KVTree](../../README.md#kvtree) 读取配置。`holder` 负责初始化并常驻持有显存。
+本教程角色为 `dataloader`、`reinforcement_learning`、`training`、`checkpoint`，另有 `holder` 初始化并常驻持有显存。各角色分别从 [KVTree](../../README.md#kvtree) 读取配置。
 
 与 [1-ddp-vit](../1-ddp-vit/README.md) 的区别只在采样与损失：
 
 - 采样进程对每个输入抽取 `group_size` 个动作，保存动作、逐样本奖励、行为策略对数概率。
 - 训练组在组内对奖励做标准化得到优势，再对策略比值做裁剪（`clamp(0.8, 1.2)`）并取最小值，得到 GRPO 损失。
+
+![依赖关系](dependencies.svg)
 
 ## 启动
 

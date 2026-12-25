@@ -1,12 +1,14 @@
 # 知识蒸馏：teacher 只读权重
 
-数据加载、训练组、检查点三个角色分别从 [KVTree](../../README.md#kvtree) 读取配置。`holder` 负责初始化并常驻持有显存。
+本教程角色为 `dataloader`、`teacher`、`training`、`checkpoint`，另有 `holder` 初始化并常驻持有显存。各角色分别从 [KVTree](../../README.md#kvtree) 读取配置。
 
 与 [3-finetune](../3-finetune/README.md) 的区别：
 
 - `holder` 把初始权重另存为 `/frozen/parameter.*` 主机张量。
 - `teacher` 进程加载这份冻结权重，对每批输入产出 logits，写入 `/teacher` 环。
 - 训练组用 temperature 缩放的 KL 散度对齐 teacher 与 student 的分布。
+
+![依赖关系](dependencies.svg)
 
 ## 启动
 

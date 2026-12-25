@@ -1,11 +1,13 @@
 # Agent RL：多步动作与折扣奖励
 
-数据加载、训练组、检查点三个角色分别从 [KVTree](../../README.md#kvtree) 读取配置。`holder` 负责初始化并常驻持有显存。
+本教程角色为 `dataloader`、`reinforcement_learning`、`training`、`checkpoint`，另有 `holder` 初始化并常驻持有显存。各角色分别从 [KVTree](../../README.md#kvtree) 读取配置。
 
 与 [2-grpo](../2-grpo/README.md) 的区别：
 
 - 采样为每个输入、每个分组产生 `steps` 步动作，形状为 `(batch, group, steps)`。
 - 奖励按步折扣，训练组在 GRPO 裁剪目标上按步展开。
+
+![依赖关系](dependencies.svg)
 
 ## 启动
 

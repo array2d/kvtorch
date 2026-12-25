@@ -1,11 +1,13 @@
 # 微调：监督交叉熵
 
-数据加载、训练组、检查点三个角色分别从 [KVTree](../../README.md#kvtree) 读取配置。`holder` 负责初始化并常驻持有显存。
+本教程角色为 `dataloader`、`training`、`checkpoint`，另有 `holder` 初始化并常驻持有显存。各角色分别从 [KVTree](../../README.md#kvtree) 读取配置。
 
 与 [1-ddp-vit](../1-ddp-vit/README.md) 的区别只在训练目标：
 
 - 数据加载直接产出图像与类别标签，没有强化学习采样角色。
 - 训练组用交叉熵损失更新全部参数，不再需要 `/reinforcement_learning` 环。
+
+![依赖关系](dependencies.svg)
 
 ## 启动
 

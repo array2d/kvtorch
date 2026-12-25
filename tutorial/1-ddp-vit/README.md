@@ -1,6 +1,8 @@
 # 四类独立进程训练视觉 Transformer
 
-数据加载、采样、训练组、检查点四个角色分别从 [KVTree](../../README.md#kvtree) 读取配置。`holder` 负责初始化并常驻持有显存。
+本教程角色为 `dataloader`、`reinforcement_learning`、`training`、`checkpoint`，另有 `holder` 初始化并常驻持有显存。各角色分别从 [KVTree](../../README.md#kvtree) 读取配置。
+
+![依赖关系](dependencies.svg)
 
 ## 启动
 

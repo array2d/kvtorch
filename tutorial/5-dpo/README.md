@@ -1,6 +1,6 @@
 # DPO：偏好对与参考模型
 
-数据加载、训练组、检查点三个角色分别从 [KVTree](../../README.md#kvtree) 读取配置。`holder` 负责初始化并常驻持有显存。
+本教程角色为 `dataloader`、`reference`、`training`、`checkpoint`，另有 `holder` 初始化并常驻持有显存。各角色分别从 [KVTree](../../README.md#kvtree) 读取配置。
 
 与 [3-finetune](../3-finetune/README.md) 的区别：
 
@@ -8,6 +8,8 @@
 - `holder` 把初始权重另存为 `/frozen/parameter.*` 主机张量。
 - `reference` 进程用这份冻结权重为每批计算参考对数概率，写入 `/reference` 环。
 - 训练组用参考对数概率计算 DPO 损失，只更新策略参数。
+
+![依赖关系](dependencies.svg)
 
 ## 启动
 

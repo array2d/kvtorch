@@ -1,11 +1,13 @@
 # 数据合成：生成式数据角色
 
-数据加载、训练组、检查点三个角色分别从 [KVTree](../../README.md#kvtree) 读取配置。`holder` 负责初始化并常驻持有显存。
+本教程没有 dataloader 角色，由 `synthesizer` 生成批次数据。各角色分别从 [KVTree](../../README.md#kvtree) 读取配置，`holder` 负责初始化并常驻持有显存。
 
 与 [3-finetune](../3-finetune/README.md) 的区别：
 
 - 没有外部 dataloader，改由 `synthesizer` 进程按批生成带噪声的图像与标签。
 - `synthesizer` 独占 `/synthesizer` 环，训练组消费同一份数据。
+
+![依赖关系](dependencies.svg)
 
 ## 启动
 
@@ -24,7 +26,6 @@ owner=$!
 看到 `device storage ready` 后启动业务角色。
 
 ```sh
-python3 -m tutorial.8-synthetic-data.dataloader "$run" &
 python3 -m tutorial.8-synthetic-data.checkpoint "$run" --interval 8 &
 python3 -m torch.distributed.run --standalone --nproc-per-node=2 -m tutorial.8-synthetic-data.training "$run"
 ```
