@@ -25,9 +25,10 @@ def batches(run, cache, ids, cfg, rank, local):
         kind = value.get_attr(TENSOR_TYPE).decode()
         mapping = heap.open_read_only(handle)
         frames = _device_views(mapping, {"frames": (handle, kind)})["frames"]
+        slots = int(cfg.get("ring_slots", 2)) if "source_height" in cfg else 2
         if (
             frames.data_ptr() != mapping.address
-            or frames.shape != (2, cfg["batch"], 9, 180, 320)
+            or frames.shape != (slots, cfg["batch"], 9, 180, 320)
             or frames.dtype != torch.uint8
         ):
             raise ValueError("invalid mapped CUDA ring")
@@ -44,12 +45,13 @@ def batches(run, cache, ids, cfg, rank, local):
     store.restype = None
     ready = C.c_uint64.from_buffer(mapped["published"])
     done = C.c_uint64.from_buffer(mapped["consumed"])
+    slots = int(cfg.get("ring_slots", 2)) if "source_height" in cfg else 2
 
     @contextmanager
     def borrow(n):
         while load(C.byref(ready), 2) <= n:
             time.sleep(0.0001)
-        yield frames[n % 2]
+        yield frames[n % slots]
         # The current stream includes backward reads of the borrowed slot.
         event = torch.cuda.current_stream().record_event()
         event.synchronize()

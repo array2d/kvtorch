@@ -40,7 +40,8 @@ def run_decoder(run, stack):
         raise ValueError("invalid video schedule")
     roots = [f"/input/rank/@uint32:{job['pod'] * workers + i}/" for i in range(workers)]
     devices = []
-    shape = (2, batch, 9, 180, 320)
+    slots = int(cfg.get("ring_slots", 2)) if "source_height" in cfg else 2
+    shape = (slots, batch, 9, 180, 320)
     with connect(Path(os.environ["KVTORCH_DATA"]) / cfg["dataset"]) as cache:
         targets = _value(cache, "/video/target")
         if targets.shape != (450, 180, 320) or targets.dtype != torch.uint8:
@@ -66,7 +67,7 @@ def run_decoder(run, stack):
             # Unwind each exchange and mapping in the same CUDA context that created it.
             stack.enter_context(torch.cuda.device(i))
             labels = targets.cuda()
-            allocation = stack.enter_context(heap.allocate(2 * batch * 9 * 180 * 320))
+            allocation = stack.enter_context(heap.allocate(slots * batch * 9 * 180 * 320))
             exchange = stack.enter_context(heap.Exchange())
             handle = exchange.export(allocation)
             handle.offset, handle.length = 0, allocation.length
@@ -80,8 +81,17 @@ def run_decoder(run, stack):
             devices.append((allocation, labels))
             for key in ("published", "consumed"):
                 write_tensor(space, root + key, torch.zeros((), dtype=torch.uint64))
-    lib = C.CDLL(str(Path(__file__).resolve().parent / "build/decode.so"))
+    library = Path(__file__).resolve().parent / "build/decode.so"
+    extra = []
+    if "source_height" in cfg:
+        height, length = cfg["source_height"], cfg["source_frames"]
+        if height not in (1080, 2160) or length not in (32, 64) or cfg["dataset"] != f"hd-{height}-{length}":
+            raise ValueError("invalid HD profile")
+        library = Path(os.environ["HD_DECODER_LIBRARY"])
+        extra = [height, length, cfg.get("decode_threads", 1)]
+    lib = C.CDLL(str(library))
     lib.decode.argtypes = [C.c_char_p, C.c_void_p, C.c_void_p, C.POINTER(Queue), C.c_int, C.c_int, C.c_int]
+    lib.decode.argtypes += [C.c_int] * len(extra)
     lib.decode.restype = C.c_int
     with connect(run / "input") as space, connect(Path(os.environ["KVTORCH_DATA"]) / cfg["dataset"]) as cache:
         packets, offsets = (_value(cache, "/video/" + key) for key in ("packets", "offsets"))
@@ -89,7 +99,7 @@ def run_decoder(run, stack):
             offsets.dtype != torch.int64
             or packets.dtype != torch.uint8
             or packets.ndim != 1
-            or offsets.shape != (3601,)
+            or offsets.shape != (641 if extra else 3601,)
             or offsets[0] != 0
             or offsets[-1] != packets.numel()
             or not (offsets.diff() > 0).all()
@@ -126,6 +136,8 @@ def run_decoder(run, stack):
         workers,
         rows,
         batch,
+        *extra,
+        *( [slots] if extra else [] ),
     ):
         raise RuntimeError("native video decode failed")
 
