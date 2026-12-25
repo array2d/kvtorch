@@ -129,8 +129,15 @@ def train(args, local, rank, world):
     if len(set(copies)) != 1:
         raise ValueError("different pod caches")
     cpu = args.mode == "cpu"
+    device = torch.device("cpu" if cpu else f"cuda:{local}")
+    if "source_height" in cfg:
+        from hd_loader import HighResolution
+
+        dataset = HighResolution(root, ids, device, cfg)
+    else:
+        dataset = Clips(root, ids, device)
     loader = DataLoader(
-        Clips(root, ids, torch.device("cpu" if cpu else f"cuda:{local}")),
+        dataset,
         batch_size=None,
         num_workers=args.workers,
         persistent_workers=True,
