@@ -215,4 +215,5 @@ host.train(sys.argv[1])
 
 if __name__ == "__main__":
     torch.set_num_threads(1)
+    print("CPU", torch.backends.cpu.get_cpu_capability(), "PyTorch", torch.__version__, flush=True)
     unittest.main(verbosity=2)

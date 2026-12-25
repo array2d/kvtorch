@@ -30,8 +30,9 @@ device:
 test:
 	LD_LIBRARY_PATH="$(HEAP_LIBRARY):$$LD_LIBRARY_PATH" $(PYTHON) tests/recovery.py $(PROCESSES) $(BACKEND)
 
+# Compare native and mapped CPU tensors under the same reproducible MKL kernels.
 test-host:
-	$(PYTHON) tests/host.py
+	MKL_CBWR=COMPATIBLE $(PYTHON) tests/host.py
 
 test-frozen:
 	$(PYTHON) tests/frozen.py
