@@ -4,7 +4,7 @@
 
 ## 在 CPU 上验证恢复
 
-[CPU 示例](../tutorial/10-host/) 让一个独立读者在训练进程退出后查看张量。它使用主机双槽，不需要显卡。GPU 教程使用单机固定进程数的 DDP，注册优化器目前支持稠密、单参数组 AdamW。
+[CPU 示例](../tutorial/10-host/) 让一个独立读者在训练进程退出后查看张量。它使用主机双槽，不需要显卡。前九个 GPU 教程使用单机固定进程数的 DDP，注册优化器目前支持稠密、单参数组 AdamW。
 
 从 kvtorch 仓库根目录执行。准备 Python 3.10–3.13 环境、Git、CMake、Make、C 编译器和支持稀疏文件的本地文件系统。Linux 还需 libatomic。以下步骤假设两个依赖目录尚不存在。CPU 示例仅导入 deepx-heap-cuda 的 Python 绑定。
 
@@ -35,7 +35,7 @@ python3 tutorial/10-host/reader "$run" step
 
 ## 跨 Pod 控制
 
-运行 `make test-multinode` 在回环网络模拟两个 Pod，验证配置分发、全员归档和中断恢复。见[部署说明](../tutorial/11-multinode/)。
+运行 `make test-multinode` 在回环网络模拟两个 Pod，验证配置分发、全员归档和中断恢复。双机 16 卡 NCCL 训练见[部署说明](../tutorial/11-multinode/)。
 
 ## 构建与验证
 
@@ -70,7 +70,7 @@ CUDA_VISIBLE_DEVICES=0 make test BACKEND=gloo PROCESSES=2 COMPILED=1 MIXED_PRECI
 
 ### 适用边界
 
-GPU 教程限定单机、固定进程数、等长分区、完整模型副本和每批同步梯度。关闭同步的累积（`no_sync()`）、参数或优化器分片、独立进程组、进程私有状态和不可重放的外部环境都需要额外的状态所有权规则。当前协议不支持这些模式。手动 CUDA Graph 捕获不得跨越映射、恢复和发布。
+前九个 GPU 教程限定单机、固定进程数、等长分区、完整模型副本和每批同步梯度。关闭同步的累积（`no_sync()`）、参数或优化器分片、独立进程组、进程私有状态和不可重放的外部环境都需要额外的状态所有权规则。当前协议不支持这些模式。手动 CUDA Graph 捕获不得跨越映射、恢复和发布。
 
 同配置恢复要求相同的计算环境。更换编译模式、设备或精度可能改变舍入结果和后续采样。单卡测试不覆盖多卡 NCCL、跨机器通知或断电持久性。
 
