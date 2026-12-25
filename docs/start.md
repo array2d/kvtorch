@@ -1,6 +1,6 @@
 # Build and test kvtorch
 
-[Home](../README.md) · [CPU quickstart](#cpu-quickstart) · [CUDA](#cuda-build-and-tests) · [Multinode](multinode.md)
+[Home](../README.md) · [When to use kvtorch](adoption.md) · [CPU quickstart](#cpu-quickstart) · [CUDA](#cuda-build-and-tests) · [Multinode](multinode.md)
 
 ## CPU quickstart
 

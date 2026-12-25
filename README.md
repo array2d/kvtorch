@@ -2,7 +2,7 @@
 
 **kvtorch gives PyTorch training state an address so components can evolve independently.** A reader can open one AdamW tensor without importing the model. A team can replace a live DPO scorer with a cache without changing the trainer.
 
-[CPU quickstart](docs/start.md) · [15 tutorials by training method](docs/roles.md#training-methods) · [Memory model](docs/state.md) · [Multi-node training](docs/multinode.md) · [16-GPU benchmark](docs/benchmark.md) · [100B experiment](docs/fsdp.md#the-100b-run)
+[When to use kvtorch](docs/adoption.md) · [CPU quickstart](docs/start.md) · [15 tutorials by training method](docs/roles.md#training-methods) · [Memory model](docs/state.md) · [Multi-node training](docs/multinode.md) · [16-GPU benchmark](docs/benchmark.md) · [100B experiment](docs/fsdp.md#the-100b-run)
 
 ## Why give training state an address?
 

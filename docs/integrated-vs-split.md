@@ -1,5 +1,7 @@
 # Integrated or split training?
 
+Both layouts use kvtorch. If you are evaluating it against your existing PyTorch trainer, start with [When to use kvtorch](adoption.md).
+
 **Start with [integrated training](../tutorial/14-integrated/) when one team changes the model, inputs and loss together. Choose [split training](../tutorial/15-split/) when another team needs to ship a loader, inspect exactly what a rank consumed or own checkpoint acceptance independently.** Both run across pods. GPU count alone is a poor reason to switch.
 
 Consider a loss spike after a data release. In the integrated version, reproduce the trainer's window selection from its config and the original book. In the split version, open the loader's published table and inspect the actual token bytes for the affected rank before rerunning any GPU work. That difference matters more to an on-call engineer than the small throughput gap measured here.
