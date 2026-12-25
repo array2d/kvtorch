@@ -36,7 +36,7 @@ def launch(args):
 
     try:
         start("control", run, "--job", args.job, "--pod", str(args.pod), "--host", args.host,
-              "--port", str(args.port))
+              "--port", str(args.port), "--store-timeout", str(args.store_timeout))
         while not (run / "configured").exists():
             check()
         cfg, job = settings(run)
@@ -48,7 +48,14 @@ def launch(args):
         env = dict(os.environ, KVTORCH_CLUSTER="1", WORLD_SIZE=str(job["pods"] * workers),
                    LOCAL_WORLD_SIZE=str(workers), MASTER_ADDR=host, MASTER_PORT=port)
         env.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-        if vision:
+        if "fsdp" in cfg:
+            if vision or cfg["backend"] != "nccl":
+                raise ValueError("FSDP tutorials require NCCL and a decoder configuration")
+            start("dataloader", run, env=env)
+            while not (run / "input-ready").exists():
+                check()
+            start("checkpoint", run, archive, env=env)
+        elif vision:
             if cfg["backend"] != "nccl":
                 raise ValueError("registered GPU tutorials require NCCL")
             live = run / "live"
@@ -86,6 +93,7 @@ if __name__ == "__main__":
     parser.add_argument("--roles", type=Path, required=True, help="local role repository parent")
     parser.add_argument("--host", required=True)
     parser.add_argument("--port", type=int, default=29510)
+    parser.add_argument("--store-timeout", type=int, default=120, help="control store timeout in seconds")
     parser.add_argument("--pod", type=int, required=True)
     parser.add_argument("--job", required=True)
     parser.add_argument("--ddp", required=True, help="pod 0 training host:port")

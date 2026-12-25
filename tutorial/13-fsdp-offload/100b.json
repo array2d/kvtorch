@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tutorial": "13-fsdp-offload",
+  "dataset": "shelley",
+  "backend": "nccl",
+  "workers_per_pod": 8,
+  "steps": 1,
+  "batch": 1,
+  "seed": 117,
+  "lr": 0.0003,
+  "decoder": {
+    "width": 10240,
+    "layers": 80,
+    "heads": 80,
+    "length": 512
+  },
+  "fsdp": {
+    "recompute": true,
+    "cpu_offload": true,
+    "block_dtype": "bfloat16"
+  }
+}

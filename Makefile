@@ -41,3 +41,7 @@ test-roles:
 
 test-multinode:
 	$(PYTHON) tests/multinode.py
+
+.PHONY: test-shards
+test-shards:
+	$(PYTHON) tests/shards.py

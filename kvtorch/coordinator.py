@@ -31,7 +31,7 @@ def coordinate(args):
             raise ValueError("checkpoint steps must be increasing and within the run")
         if not targets or targets[-1] != steps:
             targets.append(steps)
-    link = Control(args.host, args.port, args.job, server=True)
+    link = Control(args.host, args.port, args.job, server=True, timeout=args.store_timeout)
     session = uuid4().hex
     link.publish("config", dict(base, session=session, restore=previous))
     print(f"port={link.store.port} session={session} restored={start}", flush=True)
@@ -63,6 +63,7 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--host", required=True)
     parser.add_argument("--port", type=int, default=29510)
+    parser.add_argument("--store-timeout", type=int, default=120, help="control store timeout in seconds")
     parser.add_argument("--job", required=True)
     parser.add_argument("--pods", type=int, required=True)
     parser.add_argument("--config", type=Path, required=True)

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tutorial": "12-fsdp-recompute",
+  "dataset": "austen",
+  "backend": "nccl",
+  "workers_per_pod": 8,
+  "steps": 2,
+  "batch": 4,
+  "seed": 117,
+  "lr": 0.0003,
+  "decoder": {
+    "width": 512,
+    "layers": 6,
+    "heads": 8,
+    "length": 512
+  },
+  "fsdp": {
+    "recompute": true,
+    "cpu_offload": false,
+    "block_dtype": "bfloat16"
+  }
+}

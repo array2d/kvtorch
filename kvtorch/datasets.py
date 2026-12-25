@@ -14,6 +14,12 @@ import torch
 from torch.nn.functional import interpolate
 
 FILES = {
+    "alice": ("https://www.gutenberg.org/cache/epub/11/pg11.txt",
+        "01b38ea4c710a84bc18d0bd41271a5a1a92b94e97b2812f4dece97d4a694725e"),
+    "austen": ("https://www.gutenberg.org/cache/epub/1342/pg1342.txt",
+        "db9ada266958b1876bb95abedc2e9531813daafcb2ff9c6cf1218d1bfe856883"),
+    "shelley": ("https://www.gutenberg.org/cache/epub/84/pg84.txt",
+        "2b97b7f8aad508649481d8dd4f6b54f9b965ddb3ba634e9151c815f537b49e42"),
     "opt": ("https://archive.ics.uci.edu/static/public/80/optical+recognition+of+handwritten+digits.zip",
         "0d7b054fea010270e9b3f06411c654c5e59547732ad626381980baffe0a23fb0"),
     "pen": ("https://archive.ics.uci.edu/static/public/81/pen+based+recognition+of+handwritten+digits.zip",
@@ -41,7 +47,8 @@ FILES = {
     "libras": ("https://archive.ics.uci.edu/static/public/181/libras+movement.zip",
         "486f22f63919002a991be4042d7c7489a56cbd5f40f2930a24f80744c93e7105"),
 }
-SETS = ("opt", "pen", "fashion", "kmnist", "semeion", "mnist", "libras", "k49", "sat", "wine")
+BOOKS = ("alice", "austen", "shelley")
+SETS = ("opt", "pen", "fashion", "kmnist", "semeion", "mnist", "libras", "k49", "sat", "wine") + BOOKS
 
 
 def raw(key, download=False):
@@ -79,6 +86,9 @@ def trajectories(x, scale):
 
 
 def load(key):
+    if key in BOOKS:
+        tokens = torch.frombuffer(bytearray(raw(key).read_bytes()), dtype=torch.uint8)
+        return tokens[:-1], tokens[1:]
     if key == "mnist":
         with np.load(raw(key), allow_pickle=False) as data:
             return torch.from_numpy(data["x_train"]), torch.from_numpy(data["y_train"]).long()

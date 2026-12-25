@@ -9,7 +9,7 @@ from kvtorch.kvspace import LANGTYPE, connect, exclusive, load_counter, store_co
 
 
 def run(args):
-    link = Control(args.host, args.port, args.job)
+    link = Control(args.host, args.port, args.job, timeout=args.store_timeout)
     spec = link.read("config")
     if spec["job"] != args.job or not 0 <= args.pod < spec["pods"]:
         raise ValueError("unexpected job or pod")
@@ -55,6 +55,7 @@ if __name__ == "__main__":
     parser.add_argument("run", type=Path)
     parser.add_argument("--host", required=True)
     parser.add_argument("--port", type=int, default=29510)
+    parser.add_argument("--store-timeout", type=int, default=120, help="control store timeout in seconds")
     parser.add_argument("--pod", type=int, required=True)
     parser.add_argument("--job", required=True)
     args = parser.parse_args()
