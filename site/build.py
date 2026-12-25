@@ -182,6 +182,22 @@ def copy_assets():
         target = OUT / "files" / "kvtorch" / source.name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
+    for directory in sorted((OUT / "files").rglob("*")):
+        if directory.is_dir():
+            write_file_index(directory)
+
+
+def write_file_index(directory):
+    """Directory links in the markdown resolve to a generated listing page."""
+    entries = sorted(directory.iterdir(), key=lambda path: (not path.is_dir(), path.name))
+    items = []
+    for entry in entries:
+        if entry.name == "index.html":
+            continue
+        suffix = "/" if entry.is_dir() else ""
+        items.append(f'<li><a href="{entry.name}{suffix}">{html.escape(entry.name)}{suffix}</a></li>')
+    title = f"{directory.relative_to(OUT).as_posix()}/"
+    write(directory / "index.html", page(title, f"<h1>{html.escape(title)}</h1><ul>{''.join(items)}</ul>"))
 
 
 def check_links():
