@@ -50,6 +50,6 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ env.KVTORCH_DATA }}/raw
-          key: verified-datasets-${{ hashFiles('kvtorch/tutorial/*/dataloader/__main__.py', 'kvtorch/tutorial/*/synthesizer/__main__.py', 'kvtorch/tutorial/10-host/training/distributed_train.py') }}
+          key: verified-datasets-${{ hashFiles('kvtorch/tutorial/*/dataloader/__main__.py', 'kvtorch/tutorial/*/synthesizer/__main__.py', 'kvtorch/tutorial/0-quickstart/training/data.py') }}
       - name: Run CPU regression suite
         run: make test-cpu

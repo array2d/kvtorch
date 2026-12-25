@@ -13,7 +13,7 @@ from kvtorch.config import read_config, write_config
 from kvtorch.kvspace import connect, published_number, watch_reach
 from kvtorch.kvtorch import live_training_fields, publishing_state, read_state
 
-host = import_module("tutorial.10-host.training.__main__")
+host = import_module("tutorial.0-quickstart.training.__main__")
 
 
 def snapshot(directory):
@@ -33,7 +33,8 @@ class HostTest(unittest.TestCase):
     def assert_fields(self, actual, expected):
         self.assertEqual(actual.keys(), expected.keys())
         for name, value in expected.items():
-            torch.testing.assert_close(actual[name], value, rtol=0, atol=0, msg=name)
+            torch.testing.assert_close(actual[name], value, rtol=0, atol=0,
+                                       msg=lambda detail: f"{name}\n{detail}")
 
     def test_typed_keys_and_values(self):
         host.initialize(self.run_dir, trace=True)
@@ -112,8 +113,9 @@ class HostTest(unittest.TestCase):
                 host.train(directory, until=number)
                 state = snapshot(directory)
                 self.assertTrue(torch.equal(expected["rng"], torch.get_rng_state()))
-                self.assert_fields({k: v for k, v in state.items() if not k.startswith(("op.", "saved."))},
-                                   expected)
+                with self.subTest(trace=trace, step=number):
+                    self.assert_fields({k: v for k, v in state.items() if not k.startswith(("op.", "saved."))},
+                                       expected)
                 self.assertTrue(torch.equal(state["saved.0"], x))
                 self.assertEqual(any("aten.mse_loss." in key for key in state), trace)
 
@@ -127,7 +129,7 @@ class HostTest(unittest.TestCase):
         code = """
 import os, sys, torch
 from importlib import import_module
-host = import_module("tutorial.10-host.training.__main__")
+host = import_module("tutorial.0-quickstart.training.__main__")
 original = host.update
 def crash(*args):
     original(*args)
@@ -140,7 +142,7 @@ host.train(sys.argv[1])
         child = subprocess.run([sys.executable, "-c", code, self.run_dir], timeout=60)
         self.assertEqual(child.returncode, 77)
         self.assert_fields(snapshot(self.run_dir), before)
-        subprocess.run([sys.executable, "-m", "tutorial.10-host.training", self.run_dir, "train"],
+        subprocess.run([sys.executable, "-m", "tutorial.0-quickstart.training", self.run_dir, "train"],
                        check=True, timeout=60)
         self.assert_fields(snapshot(self.run_dir), snapshot(reference))
 

@@ -36,8 +36,7 @@ def inspect(run, dump=None):
     pod = job["pod"]
     world = workers * job["pods"]
     role = "synthesizer" if example == "8-synthetic-data" else "dataloader"
-    module = "training.distributed_train" if example == "10-host" else role + ".__main__"
-    loader = importlib.import_module(f"tutorial.{example}.{module}")
+    loader = importlib.import_module(f"tutorial.{example}.{role}.__main__")
     rank_root = importlib.import_module(f"tutorial.{example}.control.__main__").rank_root
     rows, _ = loader.load_dataset(cfg["dataset"])
     batches = loader.indices(len(rows), cfg["seed"], world, cfg["batch"], count)

@@ -47,6 +47,12 @@ def check_all():
                     continue
                 role = example / source.relative_to(example).parts[0]
                 assert (role / "__main__.py").is_file(), source
+            if example.name == "0-quickstart":
+                roles = {p.name for p in example.iterdir() if p.is_dir() and p.name != "__pycache__"}
+                assert roles == {"training", "reader"}, roles
+                for role in roles:
+                    assert (example / role / "__main__.py").is_file()
+                continue
             required = ["control", "coordinator", "launch", "training"]
             if example.name != "14-integrated":
                 required.append("checkpoint")
@@ -81,7 +87,7 @@ def check_all():
         for role, args in (("training", ["init", "--trace"]), ("training", ["train", "--until", "3"]),
                            ("reader", ["saved.0"]), ("training", ["train"]), ("reader", ["step"])):
             with tempfile.TemporaryDirectory(dir=sandbox) as isolated:
-                shutil.copytree(ROOT / "tutorial/10-host" / role, Path(isolated) / "role")
+                shutil.copytree(ROOT / "tutorial/0-quickstart" / role, Path(isolated) / "role")
                 result = subprocess.run([sys.executable, "role", sandbox / "run", *args], env=env,
                                         cwd=isolated, text=True, capture_output=True, timeout=60)
                 if result.returncode:

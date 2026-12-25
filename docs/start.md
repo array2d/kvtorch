@@ -4,7 +4,7 @@
 
 ## CPU quickstart
 
-Start with the [host tutorial](../tutorial/10-host/). After training exits, an independent reader can open a single optimizer tensor without importing the model.
+Start with the [CPU quickstart tutorial](../tutorial/0-quickstart/). After training exits, an independent reader can open a single optimizer tensor without importing the model.
 
 Run from the kvtorch repository root. Use Python 3.10–3.13, Git, CMake, Make, a C compiler and a local filesystem with sparse files. Linux also needs libatomic. These commands assume fresh sibling directories. CPU tests use only the Python bindings of deepx-heap-cuda.
 
@@ -16,7 +16,7 @@ git -C ../deepx-heap-cuda checkout --detach 5e50bfb39038f79c76993be9fd1d12946749
 bash ../kvspace/ci/deps.sh
 python3 -m pip install numpy torch==2.7.1
 export KVTORCH_DATA="${KVTORCH_DATA:-$HOME/.cache/kvtorch}"
-make build test-host
+make build
 ```
 
 The CPU trainer downloads UCI Wine Quality on first use and verifies its SHA-256 digest. Keep the cache available for restarts. For offline use, copy the verified `raw/` directory into `$KVTORCH_DATA` first. Missing or invalid data stops training if it cannot be loaded.
@@ -27,18 +27,18 @@ In the same shell, run each command as a separate process.
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
 export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
 run=$(mktemp -d)/training
-python3 tutorial/10-host/training "$run" init --steps 8
-python3 tutorial/10-host/training "$run" train --until 3
-python3 tutorial/10-host/reader "$run" optimizer.0.weight.exp_avg
-python3 tutorial/10-host/training "$run" train
-python3 tutorial/10-host/reader "$run" step
+python3 tutorial/0-quickstart/training "$run" init --steps 8
+python3 tutorial/0-quickstart/training "$run" train --until 3
+python3 tutorial/0-quickstart/reader "$run" optimizer.0.weight.exp_avg
+python3 tutorial/0-quickstart/training "$run" train
+python3 tutorial/0-quickstart/reader "$run" step
 ```
 
-The first read prints `published 3` and the first AdamW moment of layer 0's weight. The last read prints `published 8` and `step tensor(8)`. The host test corrupts the pending weight and terminates before publishing step 4. It checks that step 3 remains readable and compares every field after replay with uninterrupted training.
+The first read prints `published 3` and the first AdamW moment of layer 0's weight. The last read prints `published 8` and `step tensor(8)`. Run `make test-host` to check the CPU implementation. The host test corrupts the pending weight and terminates before publishing step 4. It checks that step 3 remains readable and compares every field after replay with uninterrupted training.
 
 ## Core package
 
-The `kvtorch` wheel contains the [five storage and tensor modules](state.md#implementation). Each tutorial ships its own executable role directories. Copy just the roles you deploy and point the [launcher](multinode.md#launch) at their paths. The coordinator takes a separate JSON configuration.
+The `kvtorch` wheel contains the [five storage and tensor modules](state.md#implementation). Each tutorial ships its own executable role directories. Run the quickstart trainer and reader directly. For distributed examples, copy just the roles you deploy and point the [launcher](multinode.md#launch) at their paths. The coordinator takes a separate JSON configuration.
 
 ## Test more roles
 

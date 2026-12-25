@@ -1,6 +1,5 @@
 {
   "version": 1,
-  "tutorial": "10-host",
   "dataset": "wine",
   "backend": "gloo",
   "features": 11,

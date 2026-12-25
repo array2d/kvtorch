@@ -1,7 +1,6 @@
 """One CPU training step is one KVSpace publication."""
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -22,9 +21,9 @@ from kvtorch.kvtorch import (
 
 
 if __package__:
-    from . import distributed_train as data
+    from . import data
 else:
-    import distributed_train as data
+    import data
 
 
 def network(features, hidden, dropout):
@@ -172,7 +171,5 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--download"]:
         for name in data.FILES:
             print(data.raw(name))
-    elif os.environ.get("KVTORCH_CLUSTER"):
-        data.main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
     else:
         main()

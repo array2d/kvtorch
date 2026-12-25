@@ -8,7 +8,7 @@ We built kvtorch so that replacing a training component would not require every 
 
 [deepx-infer](https://github.com/array2d/deepx-infer) applies this idea to inference. A loader can populate weights that an executor looks up alongside execution plans and session caches. In kvtorch, PyTorch still runs the model and autograd. KVSpace gives selected training state a layout that independent loaders, scorers, trainers and checkpoint writers can use. Neither application needs to compile the model in KVLang.
 
-Consider the [CPU reader](../tutorial/10-host/reader/). After step 3 it can open `optimizer.0.weight.exp_avg`, the first AdamW moment for layer 0's weights. The publication counter selects slot 1, and the [typed path](#typed-keys-and-values) selects the tensor inside that slot. The reader needs no model class, optimizer object or running trainer. It needs the key, the tensor layout and the rule for deciding which update is complete.
+Consider the [CPU reader](../tutorial/0-quickstart/reader/). After step 3 it can open `optimizer.0.weight.exp_avg`, the first AdamW moment for layer 0's weights. The publication counter selects slot 1, and the [typed path](#typed-keys-and-values) selects the tensor inside that slot. The reader needs no model class, optimizer object or running trainer. It needs the key, the tensor layout and the rule for deciding which update is complete.
 
 ## Where does a restart begin?
 
@@ -36,7 +36,7 @@ A sampler on the same GPU maps the published registered weights directly. Input 
 
 Each path segment has a type. An XValue carries the storage medium, body and attributes. For host tensors, `attr.langtype` (tag 1) describes shape and dtype. For GPU records, tag 1 describes the handle and tag 3 describes the underlying tensor. The native library stores bytes and attributes. Bindings interpret them and check shapes.
 
-In the [CPU tutorial](../tutorial/10-host/), `@uint8:1` selects slot 1 and `@uint32:0` selects element 0. These are typed numeric keys.
+In the [CPU tutorial](../tutorial/0-quickstart/), `@uint8:1` selects slot 1 and `@uint32:0` selects element 0. These are typed numeric keys.
 
 ```text
 /configuration/optimizer/name                         char/utf8    AdamW

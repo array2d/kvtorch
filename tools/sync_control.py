@@ -19,7 +19,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="refresh the checked-in entry points")
     args = parser.parse_args()
-    examples = sorted((ROOT / "tutorial").glob("[0-9]*-*"))
+    examples = sorted((ROOT / "tutorial").glob("[1-9]*-*"))
     if not examples:
         parser.error("no numbered tutorials found")
     stale = []

@@ -14,12 +14,12 @@ Our starting point was [KVLang](https://kvlang.com/). Its runtime uses [KVSpace]
 
 ## Read one optimizer tensor
 
-Follow the [CPU setup](docs/start.md#cpu-quickstart) on Linux or macOS to build KVSpace and set the Python paths. From the repository root, start a Wine Quality training run and stop after three updates.
+Follow the [CPU setup](docs/start.md#cpu-quickstart) on Linux or macOS to build KVSpace and set the Python paths. From the repository root, start the [Wine Quality quickstart](tutorial/0-quickstart/) and stop after three updates.
 
 ```sh
 export RUN=$(mktemp -d)/training
-python3 tutorial/10-host/training "$RUN" init --steps 8
-python3 tutorial/10-host/training "$RUN" train --until 3
+python3 tutorial/0-quickstart/training "$RUN" init --steps 8
+python3 tutorial/0-quickstart/training "$RUN" train --until 3
 ```
 
 Open a fresh Python process in the same shell. Read the first moment that AdamW maintains for the weights of layer 0.
@@ -43,7 +43,7 @@ Update 3 selects slot 1. The [typed path](docs/state.md#typed-keys-and-values) d
 /training/slot/@uint8:1/optimizer/@uint32:0/weight/exp_avg
 ```
 
-Exit the reader or release its views before continuing with `python3 tutorial/10-host/training "$RUN" train`. The trainer restores the last published state and finishes at step 8.
+Exit the reader or release its views before continuing with `python3 tutorial/0-quickstart/training "$RUN" train`. The trainer restores the last published state and finishes at step 8.
 
 ## Replace a DPO scorer
 

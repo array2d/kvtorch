@@ -13,10 +13,11 @@ These roles describe responsibilities. One process can serve several roles, and 
 
 ## Training methods
 
-The first seventeen rows link to runnable examples. Each supports [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
+The first seventeen rows link to runnable examples. Start with the CPU quickstart. The other sixteen support [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
 
 | Method | Training | Input | Loss | State |
 |---|---|---|---|---|
+| [0 · CPU quickstart](../tutorial/0-quickstart/) | Train a small regression model | 11 standardized wine features | Mean squared error | Read an AdamW moment and resume from published CPU tensors |
 | [1 · DDP ViT policy](../tutorial/1-ddp-vit/) | Update replicated policy | Images, sampled actions, old log probabilities | Classification reward weighted by policy ratio | Check policy step and recover partial accumulation |
 | [2 · GRPO](../tutorial/2-grpo/) | Recompute action probabilities | Group of samples per image | Normalize rewards within groups, clip ratios | Replay whole groups using seed, group size and policy version |
 | [3 · Supervised fine-tuning](../tutorial/3-finetune/) | Update all classifier parameters | Labeled images | Cross-entropy | Seed, epoch and batch order |
@@ -26,7 +27,6 @@ The first seventeen rows link to runnable examples. Each supports [multinode tra
 | [7 · Agent RL](../tutorial/7-agent-rl/) | Evaluate actions over time | Simulated repeated actions | Discounted rewards and clipped group objective | Horizon, seed and policy version |
 | [8 · Data augmentation](../tutorial/8-synthetic-data/) | Update classifier | Augmented Kuzushiji-49 images | Cross-entropy | Noise scale, seed and batch |
 | [9 · Agent with tools](../tutorial/9-agent-tool-rl/) | Update policy without conditioning on observations | Simulated tool observations | Discounted action rewards | Ring holds observations. External calls would need a durable log |
-| [10 · Host state](../tutorial/10-host/) | CPU network or distributed MLP | 11 standardized wine features | Mean squared error | Host slots. CPU mode also saves RNG, activations and optional traces |
 | [11 · FSDP2](../tutorial/11-fsdp/) | Update local rows of a decoder | Disjoint windows of *Alice* | Next-byte cross-entropy | Every rank saves its own shard |
 | [12 · FSDP2 with recomputation](../tutorial/12-fsdp-recompute/) | Recompute blocks in backward | Longer windows of *Pride and Prejudice* | Next-byte cross-entropy | BF16 block weights and gradients, FP32 moments |
 | [13 · FSDP2 with offload](../tutorial/13-fsdp-offload/) | Compute on GPU and update on CPU | Windows of *Frankenstein* | Next-byte cross-entropy | Validate all local shards and commit across pods, including the [100B run](fsdp.md) |

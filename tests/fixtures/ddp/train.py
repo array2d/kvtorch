@@ -1,17 +1,12 @@
-"""One DDP process per GPU. Only the local leader publishes replicated state."""
+"""Loopback DDP recovery fixture. Only the local leader publishes replicated state."""
 
-import hashlib
-import io
 import math
 import os
 import sys
-import tempfile
 from datetime import timedelta
+from importlib import import_module
 from pathlib import Path
-from urllib.request import urlopen
-from zipfile import ZipFile
 
-import numpy as np
 import torch
 import torch.distributed as dist
 from torch import nn
@@ -35,49 +30,8 @@ from kvtorch.kvtorch import (
     restore_adamw,
 )
 
-FILES = {
-    "wine": ("https://archive.ics.uci.edu/static/public/186/wine+quality.zip",
-        "3ed56667f4b828242bd732d7d1dd7f2861e54432239d7fa63877014cbb0304d4"),
-}
-
-
-def raw(key):
-    folder = Path(os.environ.get("KVTORCH_DATA", Path.home() / ".cache" / "kvtorch")) / "raw"
-    path = folder / key
-    url, digest = FILES[key]
-    if not path.exists():
-        folder.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=folder) as temp:
-            source = Path(temp) / key
-            with urlopen(url, timeout=120) as response:
-                source.write_bytes(response.read())
-            if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
-                raise ValueError(f"unexpected download: {url}")
-            source.replace(path)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-        raise ValueError(f"unexpected dataset content: {path}")
-    return path
-
-
-def table(key, member, delimiter=",", skip=0):
-    with ZipFile(raw(key)) as data:
-        return torch.from_numpy(np.loadtxt(io.BytesIO(data.read(member)), dtype=np.float32,
-                                           delimiter=delimiter, skiprows=skip))
-
-
-def load_dataset(key):
-    if key != "wine":
-        raise ValueError(key)
-    data = table(key, "winequality-red.csv", ";", 1)
-    x = data[:, :-1]
-    return (x - x.mean(0)) / x.std(0), data[:, -1:]
-
-
-def indices(count, seed, world, batch, steps):
-    if batch * world * steps > count:
-        raise ValueError(f"need {batch * world * steps} distinct examples, only {count} available")
-    ids = torch.randperm(count, generator=torch.Generator().manual_seed(seed))
-    return ids[:batch * world * steps].view(steps, world, batch)
+# This test fixture drives the real CPU dataset through one Gloo group.
+data = import_module("tutorial.0-quickstart.training.data")
 
 
 def rank_root(pod, rank):
@@ -114,8 +68,8 @@ def create_model(cfg, device):
 def train(run, archive, cfg, job, local_rank, device):
     rank, world = dist.get_rank(), dist.get_world_size()
     leader = local_rank == 0
-    features, targets = load_dataset(cfg["dataset"])
-    order = indices(len(features), cfg["seed"], world, cfg["batch"], cfg["steps"])
+    features, targets = data.load_dataset(cfg["dataset"])
+    order = data.indices(len(features), cfg["seed"], world, cfg["batch"], cfg["steps"])
     torch.manual_seed(cfg["seed"])
     model = create_model(cfg, device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["optimizer"]["lr"],
@@ -139,7 +93,7 @@ def train(run, archive, cfg, job, local_rank, device):
         with connect(run / "live", create=True) as space:
             reserve_state(space, "training", state, step, indexed=True)
     del state
-    network = DistributedDataParallel(model, device_ids=[local_rank] if device.type == "cuda" else None)
+    network = DistributedDataParallel(model)
     if step and step < cfg["steps"]:
         # This stateless MLP uses every parameter. Rebuild DDP's initial gradient
         # buckets before the first real replay step, matching an uninterrupted run.
@@ -185,16 +139,8 @@ def main(run, archive, endpoint, local_rank=0):
     if type(workers) is not int or not 0 <= local_rank < workers:
         raise ValueError("invalid local rank or worker count")
     rank = job["pod"] * workers + local_rank
-    backend = cfg.get("backend", "gloo")
-    if backend == "nccl":
-        if not dist.is_nccl_available() or torch.cuda.device_count() < workers:
-            raise RuntimeError("NCCL requires a visible GPU per worker and a PyTorch build with NCCL")
-        torch.cuda.set_device(local_rank)
-        device = torch.device("cuda", local_rank)
-    elif backend == "gloo":
-        device = torch.device("cpu")
-    else:
-        raise ValueError(f"unsupported training backend {backend!r}")
+    backend = "gloo"
+    device = torch.device("cpu")
     with exclusive(run, f"training-{local_rank}"):
         dist.init_process_group(backend, init_method="tcp://" + endpoint, rank=rank,
                                 world_size=job["pods"] * workers, timeout=timedelta(seconds=120))

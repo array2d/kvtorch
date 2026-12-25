@@ -1,6 +1,6 @@
-# Run any tutorial on two pods
+# Run distributed tutorials on two pods
 
-Pick a [tutorial](roles.md#training-methods) and use its roles and `config.json` on both machines. The coordinator can request a checkpoint at a specific optimizer step. If both pods saved step 2 and only pod 0 saved step 4, **both restart from step 2**.
+The [CPU quickstart](../tutorial/0-quickstart/) runs locally. Pick a [distributed tutorial](roles.md#training-methods) and use its roles and `config.json` on both machines. The coordinator can request a checkpoint at a specific optimizer step. If both pods saved step 2 and only pod 0 saved step 4, **both restart from step 2**.
 
 ```text
                coordinator + TCPStore
@@ -35,7 +35,7 @@ root="$PWD/jobs/$job"
 
 For [video tutorials 16 and 17](video.md), follow their own encoder and decoder setup and launch instructions.
 
-For tutorials 1–15, download and verify the data once. For another tutorial, set `t` and `job` before defining `root`. Use its own download command. Tutorial 8 uses `synthesizer`, tutorials 10 and 14 use `training` and the others use `dataloader`. The [loader](../tutorial/5-dpo/dataloader/__main__.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
+For tutorials 1–9 and 11–15, download and verify the data once. For another tutorial, set `t` and `job` before defining `root`. Use its own download command. Tutorial 8 uses `synthesizer`, tutorial 14 uses `training` and the others use `dataloader`. The [loader](../tutorial/5-dpo/dataloader/__main__.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
 
 ```sh
 python3 "$t/dataloader" --download
@@ -60,13 +60,13 @@ python3 "$t/launch" "$root/pod-$pod" --roles "$t" --host "$host" \
   --job "$job" --pod "$pod" --ddp "$host:29511"
 ```
 
-Each role can be checked out independently. The launcher starts processes under `--roles`. Override paths with `--control /repos/controller` or options such as `--training /repos/trainer` or `--reference /repos/scorer`. Roles share the local mount and locks. In tutorials 1–9 the holder, sampler, archiver and local training leader also need the same visible GPU 0, user and network namespace.
+Each role can be checked out independently. The launcher starts processes under `--roles`. Override paths with `--control /repos/controller` or options such as `--training /repos/trainer` or `--reference /repos/scorer`. Roles share the local mount and locks. The holder, sampler, archiver and local training leader also need the same visible GPU 0, user and network namespace.
 
 The coordinator prints `global checkpoint=1 pods=2` and then `global checkpoint=2 pods=2`. For interactive control, replace `--targets 1 2` with `--manual` and enter increasing step numbers through the final step. The group waits between requests. The store timeout defaults to 120 seconds. Override it on the coordinator and both launchers with `--store-timeout`. The launcher defaults to a 180-second total deadline, adjustable with `--timeout`.
 
 ## Inspect a run
 
-For [FSDP2 tutorials 11–13](fsdp.md#verify-a-run), inspect each rank separately with `tests/inspect_shards.py`. The following replica comparison applies to tutorials 1–10. Use the exact `run=` directory printed by the launcher. On a fresh run with a single attempt, execute this on both pods.
+For [FSDP2 tutorials 11–13](fsdp.md#verify-a-run), inspect each rank separately with `tests/inspect_shards.py`. The following replica comparison applies to tutorials 1–9. Use the exact `run=` directory printed by the launcher. On a fresh run with a single attempt, execute this on both pods.
 
 ```sh
 python3 tests/inspect_run.py "$root/pod-$pod"/attempt-*/run --dump "$root/keys-$pod.json"
@@ -77,11 +77,11 @@ The check expects checkpoints at step 1 and the final step. Compare the two prin
 - **Job** settings are replicated locally under `/configuration/`. A pod stores its own ID under `/job/pod`. Control counters track its local view of the protocol.
 - **Pod** identity is a typed integer. `/pod/@uint32:{pod}/ip` records the observed address. Set `POD_IP` if hostname lookup gives the wrong address. A new address leaves the logical key stable.
 - **Rank** means `pod × workers_per_pod + local_rank`. Each local rank reports its latest sample IDs and loss, then advances its counter. These observations help diagnose missing ranks. Recovery uses the committed snapshot.
-- **Training** publishes one full replica per pod in tutorials 1–10. In tutorials 1–9 the holder manages registered GPU memory and the archiver copies it to the host. Tutorial 10 publishes a host copy. The `live/checkpoint` space in 1–9 seeds device storage. Global recovery uses `archive/{snapshot}`.
+- **Training** publishes one full replica per pod in tutorials 1–9. The holder manages registered GPU memory and the archiver copies it to the host. The `live/checkpoint` space seeds device storage. Global recovery uses `archive/{snapshot}`.
 
 ## Data and results
 
-See [FSDP2 and the 100B run](fsdp.md) for tutorials 11–13. The ten DDP configurations below ran on two machines with eight A800 GPUs each, PyTorch 2.7.0 built for CUDA 12.6 and torchvision 0.22.0. Each job completed two optimizer updates and two global checkpoints. Both pods produced identical training field digests at each checkpoint. Every run had finite values and changed weights. These short tests exercise the protocol and do not measure convergence.
+See [FSDP2 and the 100B run](fsdp.md) for tutorials 11–13. The nine DDP configurations below ran on two machines with eight A800 GPUs each, PyTorch 2.7.0 built for CUDA 12.6 and torchvision 0.22.0. Each job completed two optimizer updates and two global checkpoints. Both pods produced identical training field digests at each checkpoint. Every run had finite values and changed weights. These short tests exercise the protocol and do not measure convergence.
 
 | Tutorial | Dataset key | Available rows | Distinct training samples | Changed parameter tensors | State fields |
 |---|---|---:|---:|---:|---:|
@@ -94,9 +94,8 @@ See [FSDP2 and the 100B run](fsdp.md) for tutorials 11–13. The ten DDP configu
 | [7 · Agent](../tutorial/7-agent-rl/) | `libras` | 360 | 256 | 44 | 270 |
 | [8 · Augmentation](../tutorial/8-synthetic-data/) | `k49` | 232,365 | 1,024 | 44 | 270 |
 | [9 · Tool observations](../tutorial/9-agent-tool-rl/) | `sat` | 4,435 | 1,024 | 44 | 270 |
-| [10 · Regression](../tutorial/10-host/) | `wine` | 1,599 | 1,024 | 6 | 40 |
 
-One seeded permutation assigns disjoint rows to global ranks and microbatches. The loader rejects jobs that need more distinct rows than the split contains. For 1–9 the three-layer ViT sees 32 × 32 images. Each optimizer step consumes `batch × 16 × accumulation` samples, usually 16 × 16 × 2. Tutorial 7 uses 4 per rank. Tutorial 10 uses 32 per rank with one batch per update.
+One seeded permutation assigns disjoint rows to global ranks and microbatches. The loader rejects jobs that need more distinct rows than the split contains. For 1–9 the three-layer ViT sees 32 × 32 images. Each optimizer step consumes `batch × 16 × accumulation` samples, usually 16 × 16 × 2. Tutorial 7 uses 4 per rank.
 
 ## Resume and failure boundaries
 
@@ -113,7 +112,7 @@ Duplicate identical receipts are safe. Conflicts fail. If the coordinator exits 
 
 After [CPU setup](start.md#cpu-quickstart), run `make test-multinode`. This simulates two pods over loopback with Gloo and independent directories. After step 2, it kills one checkpoint process and requests step 4. Both groups train to 4. The saved steps are 4 and 2. Recovery starts at 2 and reaches step 6 with all 40 fields matching uninterrupted training.
 
-The [larger NCCL profile](../tutorial/10-host/config-nccl.json) also uses Wine Quality. With 16 ranks, 16 rows per rank and six steps it uses 1,536 distinct rows. Set checkpoint targets to 2, 4 and 6.
+The loopback test uses a dedicated Wine Quality fixture under `tests/fixtures/ddp/`. It keeps the distributed failure protocol separate from the CPU quickstart.
 
 The first replay differed by up to `7.15e-7`. DDP can rebuild gradient buckets after its first backward pass. The stateless MLP now runs one zero-input forward and backward on resume and clears gradients before replay. Applying this to a stateful model would require protecting buffers and random number state. Exact replay depends on the model and environment.
 
