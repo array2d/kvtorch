@@ -28,9 +28,8 @@ a { color:var(--accent); }
 header { flex-wrap:wrap; border-bottom:1px solid var(--line); padding:14px 24px; display:flex; gap:24px; align-items:center; }
 header a { text-decoration:none; font-weight:600; }
 header nav { color:var(--muted); font-size:14px; display:flex; gap:16px; }
-main { max-width:900px; margin:0 auto; padding:32px 24px 80px; }
-.layout { max-width:1190px; margin:auto; display:grid; grid-template-columns:276px minmax(0,1fr); }
-.layout main { margin:0; min-width:0; overflow-wrap:anywhere; }
+main { min-width:0; overflow-wrap:anywhere; padding:32px 24px 80px; }
+.layout { display:grid; grid-template-columns:276px minmax(0,1fr); }
 .sidebar { position:sticky; top:0; align-self:start; max-height:100vh; overflow:auto;
            padding:26px 18px 42px; border-right:1px solid var(--line); font-size:14px; line-height:1.4; }
 .sidebar summary { display:none; cursor:pointer; font-weight:600; }
