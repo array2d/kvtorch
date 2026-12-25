@@ -8,6 +8,7 @@ import deepx_heap_cuda
 import torch
 
 from . import kvspace as kvspace_protocol
+from .keys import field_path
 
 
 def encode_langtype(shape, dtype):
@@ -45,6 +46,29 @@ def write_tensor(kvspace, path, value):
     torch.frombuffer(target.body, dtype=value.dtype).view(value.shape).copy_(value.detach())
 
 
+def frozen_parameters(fields, frozen=None):
+    """Choose a frozen model at step zero and validate its layout on resume."""
+    parameters = {key: value for key, value in fields.items() if key.startswith("parameter.")}
+    if frozen is None:
+        if fields["consumed"].item():
+            raise ValueError("resuming requires the original frozen parameters")
+        frozen = parameters
+    if frozen.keys() != parameters.keys():
+        raise ValueError("incomplete frozen model")
+    for key, value in frozen.items():
+        if value.shape != parameters[key].shape or value.dtype != parameters[key].dtype:
+            raise ValueError(key)
+    return frozen
+
+
+def read_frozen_parameters(kvspace):
+    """Read an independent copy of the immutable reference or teacher."""
+    names = kvspace.list("/frozen/")
+    if not names:
+        raise ValueError("missing frozen parameters")
+    return {name: _value(kvspace, "/frozen/" + name).clone() for name in names}
+
+
 def scalars(kvspace, directory):
     return {name: _value(kvspace, directory + name).item() for name in kvspace.list(directory)}
 
@@ -70,14 +94,16 @@ def copy_fields(destination, fields, non_blocking=False):
         copy_tensor(name, destination[name], value, non_blocking)
 
 
-def reserve_slots(kvspace, name, capacity, fields):
+def reserve_slots(kvspace, name, capacity, fields, *, indexed=False):
     for slot in range(capacity):
+        index = f"@uint8:{slot}" if indexed else str(slot)
         for field, value in fields.items():
-            allocate_tensor(kvspace, f"/{name}/slot/{slot}/{field}", value.shape, value.dtype)
+            path = field_path(field) if indexed else field
+            allocate_tensor(kvspace, f"/{name}/slot/{index}/{path}", value.shape, value.dtype)
 
 
-def reserve_state(kvspace, name, fields, number=0):
-    reserve_slots(kvspace, name, 2, fields)
+def reserve_state(kvspace, name, fields, number=0, *, indexed=False):
+    reserve_slots(kvspace, name, 2, fields, indexed=indexed)
     copy_fields(_host_views(kvspace_protocol.map_slot(kvspace, name, number % 2, mmap.ACCESS_WRITE)), fields)
     write_tensor(kvspace, f"/{name}/published", torch.tensor(number, dtype=torch.uint64))
 
@@ -93,8 +119,8 @@ def commit_state(directory, name, number, fields):
         copy_fields(destination, fields)
 
 
-def read_state(kvspace, name):
-    return _read_slot(kvspace, name, kvspace_protocol.published_number(kvspace, name) % 2)
+def read_state(kvspace, name, names=None):
+    return _read_slot(kvspace, name, kvspace_protocol.published_number(kvspace, name) % 2, names)
 
 
 def _capacity(kvspace):

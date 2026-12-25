@@ -2,25 +2,29 @@ import ctypes
 import fcntl
 import mmap
 import os
+import sys
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from weakref import WeakSet
+from weakref import WeakSet, finalize
 
 import deepx_heap_cuda
 import kvspace as kvspace_binding
 
+from .keys import field_path, fields as tree_fields
+
 kvspace_binding.configure(os.environ["KVSPACE_LIBRARY"])
 _connections = ContextVar("connections", default=())
 _readers = WeakSet()
-_atomic = ctypes.CDLL("libatomic.so.1")
+_atomic = ctypes.CDLL(None if sys.platform == "darwin" else "libatomic.so.1")
 _load = _atomic.__atomic_load_8
 _load.argtypes = [ctypes.c_void_p, ctypes.c_int]
 _load.restype = ctypes.c_uint64
 _store = _atomic.__atomic_store_8
 _store.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int]
 _store.restype = None
-_linux = ctypes.CDLL("libc.so.6", use_errno=True)
+_linux = ctypes.CDLL("libc.so.6", use_errno=True) if sys.platform == "linux" else None
 IN_CLOSE_WRITE = 8
 LANGTYPE = 1
 TENSOR_TYPE = 3
@@ -29,7 +33,11 @@ HANDLE_TYPE = f"[{deepx_heap_cuda.HANDLE_SIZE}]uint8".encode()
 
 def _guard(path, flags):
     guard = open(path, "a")
-    fcntl.flock(guard, flags)
+    try:
+        fcntl.flock(guard, flags)
+    except BaseException:
+        guard.close()
+        raise
     return guard
 
 
@@ -41,15 +49,22 @@ def serialize(directory, role):
     return _guard(Path(directory) / (role + ".lock"), fcntl.LOCK_EX)
 
 
+class _Reader:
+    def __init__(self, path):
+        guard = _guard(path, fcntl.LOCK_SH)
+        self.path = path
+        finalize(self, guard.close)
+
+
 def pin(directory, role, slot):
-    guard = _guard(directory / f"{role}.{slot}.lock", fcntl.LOCK_SH)
-    _readers.add(guard)
-    return guard
+    reader = _Reader(directory / f"{role}.{slot}.lock")
+    _readers.add(reader)
+    return reader
 
 
 def reclaim(directory, role, slot):
     path = Path(directory).resolve() / f"{role}.{slot}.lock"
-    if any(reader.name == str(path) for reader in _readers):
+    if any(reader.path == path for reader in _readers):
         raise RuntimeError(f"this process still holds {role} slot {slot}")
     return _guard(path, fcntl.LOCK_EX)
 
@@ -82,9 +97,21 @@ def inline_value(kvspace, path):
 
 
 def map_slot(kvspace, role, slot, access, names=None):
-    root = f"/{role}/slot/{slot}/"
-    fields = kvspace.list(root) if names is None else names
-    values = {name: inline_value(kvspace, root + name) for name in fields}
+    slots = f"/{role}/slot/"
+    typed = f"@uint8:{slot}/"
+    if typed in kvspace.list(slots):
+        root = slots + typed
+        paths = tree_fields(kvspace, root) if names is None else (
+            (name, root + field_path(name)) for name in names)
+    else:
+        root = f"{slots}{slot}/"
+        names = kvspace.list(root) if names is None else names
+        paths = ((name, root + name) for name in names)
+    values = {}
+    for name, path in paths:
+        if name in values:
+            raise ValueError(f"duplicate field {name}")
+        values[name] = inline_value(kvspace, path)
     guard = pin(kvspace.directory, role, slot) if access == mmap.ACCESS_COPY else None
     bodies = kvspace.map_bodies(values, access, guard)
     return {name: (body, values[name].get_attr(LANGTYPE)) for name, body in bodies.items()}
@@ -111,6 +138,14 @@ def watch(directory, path, ready):
         current = load_counter(kvspace, path)
         if ready(current):
             return current
+    if _linux is None:
+        # Counters remain authoritative on systems without inotify.
+        while True:
+            time.sleep(0.01)
+            with connect(directory) as kvspace:
+                current = load_counter(kvspace, path)
+            if ready(current):
+                return current
     descriptor = _linux.inotify_init1(os.O_CLOEXEC)
     if descriptor < 0:
         raise OSError(ctypes.get_errno(), "inotify_init1")

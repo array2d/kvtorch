@@ -1,33 +1,36 @@
 # 四类独立进程训练视觉 Transformer
 
-本教程角色为 `dataloader`、`reinforcement_learning`、`training`、`checkpoint`，另有 `holder` 初始化并常驻持有显存。各角色分别从 [KVTree](../../README.md#kvtree) 读取配置。
+本教程角色为 `dataloader`、`reinforcement_learning`、`training`、`checkpoint`，另有 `holder` 初始化并常驻持有显存。各角色分别从同一运行目录的 KVTree 读取配置。
 
-![依赖关系](dependencies.svg)
+图中箭头表示运行时通过 KVSpace 传递的数据或等待的发布计数。各角色源码相互独立。
+
+![数据流](dependencies.svg)
 
 ## 启动
 
-在仓库根目录完成[构建](../../README.md#构建与验证)。下例用 Gloo 让两个训练进程共享一张显卡。两张显卡时去掉初始化参数 `--shared-device`，各成员按本地编号绑定设备，使用 NVIDIA 集合通信库（NCCL）。编译和混合精度可在初始化时分别添加 `--compiled` 和 `--mixed-precision`。
+先构建 KVSpace 和 deepx-heap-cuda。命令从 kvtorch 根目录执行。各角色可分别部署，启动时把对应目录换成独立仓库的绝对路径即可。下例用 Gloo 让两个训练进程共享一张显卡。两张显卡时去掉初始化参数 `--shared-device`，各成员按本地编号绑定设备，使用 NVIDIA 集合通信库（NCCL）。编译和混合精度可在初始化时分别添加 `--compiled` 和 `--mixed-precision`。
 
 ```sh
+roles="$PWD/tutorial/1-ddp-vit"
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
 export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
 export LD_LIBRARY_PATH="$PWD/../deepx-heap-cuda/build:${LD_LIBRARY_PATH}"
 export OMP_NUM_THREADS=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
 run=$(mktemp -d)/training
-python3 -m tutorial.1-ddp-vit.holder "$run" --processes 2 --shared-device &
+python3 "$roles/holder" "$run" --processes 2 --shared-device &
 owner=$!
 ```
 
 holder 进程先初始化 KVTree，再常驻持有 `/device` 显存。看到 `device storage ready` 后启动业务角色。各进程需要相同的运行目录、环境变量和第 0 张可见显卡。跨容器运行还须共享锁文件，使用相同用户和网络命名空间。
 
 ```sh
-python3 -m tutorial.1-ddp-vit.dataloader "$run" &
+python3 "$roles/dataloader" "$run" &
 loader=$!
-python3 -m tutorial.1-ddp-vit.reinforcement_learning "$run" &
+python3 "$roles/reinforcement_learning" "$run" &
 sampler=$!
-python3 -m tutorial.1-ddp-vit.checkpoint "$run" --interval 8 &
+python3 "$roles/checkpoint" "$run" --interval 8 &
 archive=$!
-python3 -m torch.distributed.run --standalone --nproc-per-node=2 -m tutorial.1-ddp-vit.training "$run"
+python3 -m torch.distributed.run --standalone --nproc-per-node=2 "$roles/training" "$run"
 wait "$loader" "$sampler" "$archive"
 ```
 
@@ -57,7 +60,7 @@ wait "$owner"
 old="$run"
 restored=$(mktemp -d)/training
 run="$restored"
-python3 -m tutorial.1-ddp-vit.holder "$run" --resume-from "$old/checkpoint" &
+python3 "$roles/holder" "$run" --resume-from "$old/checkpoint" &
 owner=$!
 ```
 

@@ -4,13 +4,12 @@ import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
 from kvtorch.kvspace import connect, exclusive, load_counter, watch_reach
-from kvtorch.kvtorch import _value, read_ring, scalars, write_ring
+from kvtorch.kvtorch import read_frozen_parameters, read_ring, scalars, write_ring
 
 
 def teacher_weights(directory, architecture):
     with connect(directory) as kvspace:
-        names = [name for name in kvspace.list("/frozen/") if name.startswith("parameter.")]
-        state = {name: _value(kvspace, "/frozen/" + name).clone() for name in names}
+        state = read_frozen_parameters(kvspace)
     model = VisionTransformer(**architecture)
     model.load_state_dict({name.removeprefix("parameter."): value for name, value in state.items()})
     return model

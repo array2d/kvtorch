@@ -169,8 +169,8 @@ def stored_paths(kvspace, directory="/"):
 
 
 def check_tree(directory):
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
-    tree = readme.split("## KVTree", 1)[1].split("```text\n/\n", 1)[1].split("```", 1)[0]
+    protocol = (Path(__file__).resolve().parents[1] / "docs" / "state.md").read_text()
+    tree = protocol.split("## KVTree", 1)[1].split("```text\n/\n", 1)[1].split("```", 1)[0]
     with connect(directory) as kvspace, connect(directory / "checkpoint") as archive:
         model = VisionTransformer(**scalars(kvspace, "/model/"))
         settings = scalars(kvspace, "/configuration/")

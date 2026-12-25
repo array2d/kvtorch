@@ -3,6 +3,13 @@ KVSPACE_SOURCE ?= $(CURDIR)/../kvspace
 KVSPACE_LIBRARY ?= $(KVSPACE_SOURCE)/build
 HEAP_SOURCE ?= $(CURDIR)/../deepx-heap-cuda
 HEAP_LIBRARY ?= $(HEAP_SOURCE)/build
+# A source snapshot may place both header directories directly under dependencies.
+DEPS := $(KVSPACE_SOURCE)/build/dependencies
+ifeq ($(words $(wildcard $(DEPS)/blockmalloc/blockmalloc.h $(DEPS)/nestedslotboxmalloc/nestedslotboxmalloc.h)),2)
+ifeq ($(wildcard $(DEPS)/include/blockmalloc/blockmalloc.h),)
+KVSPACE_HEADERS := -DKVSPACE_blockmalloc_INCLUDE_DIRECTORY="$(DEPS)" -DKVSPACE_nestedslotboxmalloc_INCLUDE_DIRECTORY="$(DEPS)"
+endif
+endif
 PROCESSES ?= 2
 BACKEND ?= nccl
 export KVSPACE_LIBRARY
@@ -11,9 +18,9 @@ export PYTHONDONTWRITEBYTECODE := 1
 export OMP_NUM_THREADS := 1
 export CUBLAS_WORKSPACE_CONFIG := :4096:8
 
-.PHONY: build device test
+.PHONY: build device test test-host test-frozen test-roles
 build:
-	cmake -S "$(KVSPACE_SOURCE)" -B "$(KVSPACE_LIBRARY)" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+	cmake -S "$(KVSPACE_SOURCE)" -B "$(KVSPACE_LIBRARY)" $(KVSPACE_HEADERS) -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 	cmake --build "$(KVSPACE_LIBRARY)" --target kvspace -j
 
 device:
@@ -22,3 +29,12 @@ device:
 
 test:
 	LD_LIBRARY_PATH="$(HEAP_LIBRARY):$$LD_LIBRARY_PATH" $(PYTHON) tests/recovery.py $(PROCESSES) $(BACKEND)
+
+test-host:
+	$(PYTHON) tests/host.py
+
+test-frozen:
+	$(PYTHON) tests/frozen.py
+
+test-roles:
+	$(PYTHON) tests/roles.py

@@ -8,7 +8,7 @@ from torchvision.models.vision_transformer import VisionTransformer
 
 from kvtorch.kvspace import connect
 from kvtorch.kvtorch import (
-    batch_field, initialize_adamw, live_training_fields, own_device_storage, read_state,
+    batch_field, frozen_parameters, initialize_adamw, live_training_fields, own_device_storage, read_frozen_parameters, read_state,
     reserve_device, reserve_ring, reserve_state, scalars, write_tensor,
 )
 
@@ -26,7 +26,7 @@ def initial_state(settings):
     return live_training_fields(model, optimizer, scaler, step=0, accumulated=0, epoch=0, consumed=0, metrics=torch.zeros(2))
 
 
-def initialize(directory, settings, architecture, fields):
+def initialize(directory, settings, architecture, fields, frozen=None):
     consumed = fields["consumed"].item()
     dimensions = ("processes", "local_batch", "accumulation", "ring_capacity", "epochs", "batches_per_epoch")
     if min(settings[key] for key in dimensions) < 1:
@@ -39,7 +39,11 @@ def initialize(directory, settings, architecture, fields):
     gradients = {key: value for key, value in fields.items() if batch_field(key)}
     progress = {key: value for key, value in fields.items() if key not in model and key not in gradients}
 
+    frozen = frozen_parameters(fields, frozen)
+
     def configure(kvspace):
+        for key, value in frozen.items():
+            write_tensor(kvspace, "/frozen/" + key, value)
         for root, parameters in (("configuration", settings), ("model", architecture)):
             for key, value in parameters.items():
                 dtype = {bool: torch.bool, int: torch.int64, float: torch.float64}[type(value)]
@@ -57,12 +61,18 @@ def initialize(directory, settings, architecture, fields):
         reserve_ring(kvspace, "teacher", dict(
             logits=torch.empty(batch, architecture["num_classes"]),
             policy_step=torch.tensor(0, dtype=torch.int64)), consumed)
-        for key, value in fields.items():
-            if key.startswith("parameter."):
-                write_tensor(kvspace, "/frozen/" + key, value.clone())
     with connect(directory / "checkpoint", create=True) as archive:
         configure(archive)
         reserve_state(archive, "training", fields)
+
+
+def resume(directory, checkpoint):
+    with connect(checkpoint) as archive:
+        settings = scalars(archive, "/configuration/")
+        architecture = scalars(archive, "/model/")
+        fields = read_state(archive, "training")
+        frozen = read_frozen_parameters(archive)
+    initialize(directory, settings, architecture, fields, frozen)
 
 
 def hold(directory):
@@ -90,11 +100,7 @@ if __name__ == "__main__":
     elif arguments.resume_from:
         if arguments.shared_device or arguments.compiled or arguments.mixed_precision:
             parser.error("the checkpoint supplies all execution settings")
-        with connect(arguments.resume_from) as archive:
-            settings = scalars(archive, "/configuration/")
-            architecture = scalars(archive, "/model/")
-            fields = read_state(archive, "training")
-        initialize(arguments.directory, settings, architecture, fields)
+        resume(arguments.directory, arguments.resume_from)
     else:
         settings = dict(CONFIGURATION, processes=arguments.processes, shared_device=arguments.shared_device,
                         compiled=arguments.compiled, mixed_precision=arguments.mixed_precision)
