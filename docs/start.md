@@ -33,6 +33,10 @@ python3 tutorial/10-host/reader "$run" step
 
 The first read prints `published 3` and the first AdamW moment of layer 0's weight. The last read prints `published 8` and `step tensor(8)`. The host test corrupts the pending weight and terminates before publishing step 4. It checks that step 3 remains readable and compares every field after replay with uninterrupted training.
 
+## Core and tutorial packages
+
+The `kvtorch` wheel contains the [five storage and tensor modules](state.md#implementation). Source checkouts also provide [tutorial.common](../tutorial/common/), a separately installable runtime for the examples. The commands above already expose both via `PYTHONPATH`. When upgrading scripts, change the tutorial command prefix from `python3 -m kvtorch.` to `python3 -m tutorial.common.` for `datasets`, `coordinator`, `launch`, `pod_control` and `fsdp`. Core imports and stored keys stay the same.
+
 ## Test more roles
 
 - `make test-shards` checks the [FSDP2](fsdp.md) archive layout, byte estimates and BF16 update rules on CPU. Tutorials 11–13 use BF16-capable GPUs and NCCL for training.

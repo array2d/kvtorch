@@ -8,10 +8,10 @@ from pathlib import Path
 
 import torch
 
-from kvtorch import shards
-from kvtorch.cluster import rank_root, settings
+from tutorial.common import shards
+from tutorial.common.cluster import rank_root, settings
 from kvtorch.config import read_config
-from kvtorch.fsdp import batches, schema
+from tutorial.common.fsdp import batches, schema
 from kvtorch.kvspace import connect, load_counter
 from kvtorch.kvtorch import _value
 

@@ -9,8 +9,8 @@ import torch.distributed as dist
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 
-from kvtorch.cluster import report
-from kvtorch.datasets import indices, load
+from tutorial.common.cluster import report
+from tutorial.common.datasets import indices, load
 from kvtorch.config import read_config
 from kvtorch.kvspace import connect, exclusive, published_number, store_counter, watch_reach
 from kvtorch.kvtorch import (

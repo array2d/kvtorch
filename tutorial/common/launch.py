@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from kvtorch.cluster import settings
+from tutorial.common.cluster import settings
 
 
 def launch(args):
@@ -21,7 +21,7 @@ def launch(args):
 
     def start(role, *argv, local=None, env=None):
         script = getattr(args, role, None) or args.roles / role
-        command = ["-m", "kvtorch.pod_control"] if role == "control" else [script]
+        command = ["-m", "tutorial.common.pod_control"] if role == "control" else [script]
         label = role if local is None else f"{role}-{local}"
         children[label] = subprocess.Popen([sys.executable, "-u", *command, *argv], env=env)
 

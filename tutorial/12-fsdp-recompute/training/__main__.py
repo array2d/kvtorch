@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 
-from kvtorch.fsdp import train
+from tutorial.common.fsdp import train
 
 
 if __name__ == "__main__":

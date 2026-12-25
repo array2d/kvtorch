@@ -7,7 +7,7 @@ from threading import Event
 import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
-from kvtorch import cluster
+from tutorial.common import cluster
 from kvtorch.kvspace import connect
 from kvtorch.kvtorch import (
     batch_field, initialize_adamw, live_training_fields, own_device_storage, read_state,

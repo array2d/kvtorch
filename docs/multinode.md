@@ -13,7 +13,7 @@ Pick a [tutorial](roles.md#training-methods) and use its roles and `config.json`
     checkpoint   training -- NCCL -- training   checkpoint
 ```
 
-Each pod has its own shared memory. Only [pod_control](../kvtorch/pod_control.py) talks to the coordinator. It writes the startup configuration and checkpoint targets into local KVSpace. [Control records](control.md) are JSON, capped at 16 KiB each. Training processes manage DDP or FSDP2 directly. Samples, CUDA handles and tensor contents stay off the control channel.
+Each pod has its own shared memory. Only [pod_control](../tutorial/common/pod_control.py) talks to the coordinator. It writes the startup configuration and checkpoint targets into local KVSpace. [Control records](control.md) are JSON, capped at 16 KiB each. Training processes manage DDP or FSDP2 directly. Samples, CUDA handles and tensor contents stay off the control channel.
 
 ## Prepare each machine
 
@@ -33,26 +33,26 @@ job=trial-dpo
 root="$PWD/jobs/$job"
 ```
 
-On each pod, download and verify the data once. For another tutorial, change `t`, `job` and the dataset name together. Omit the name to download all thirteen. The [loader](../kvtorch/datasets.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
+On each pod, download and verify the data once. For another tutorial, change `t`, `job` and the dataset name together. Omit the name to download all thirteen. The [loader](../tutorial/common/datasets.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
 
 ```sh
-python3 -m kvtorch.datasets --download semeion
+python3 -m tutorial.common.datasets --download semeion
 ```
 
 ## Launch
 
-Start one [coordinator](../kvtorch/coordinator.py) on pod 0.
+Start one [coordinator](../tutorial/common/coordinator.py) on pod 0.
 
 ```sh
-python3 -m kvtorch.coordinator "$root/control" --host "$host" --job "$job" \
+python3 -m tutorial.common.coordinator "$root/control" --host "$host" --job "$job" \
   --pods 2 --config "$t/config.json" --targets 1 2
 ```
 
-In a separate terminal on each machine, start the [launcher](../kvtorch/launch.py). Set `pod=1` on the second machine. Use the same `job`, `host` and tutorial in all terminals.
+In a separate terminal on each machine, start the [launcher](../tutorial/common/launch.py). Set `pod=1` on the second machine. Use the same `job`, `host` and tutorial in all terminals.
 
 ```sh
 pod=0
-python3 -m kvtorch.launch "$root/pod-$pod" --roles "$t" --host "$host" \
+python3 -m tutorial.common.launch "$root/pod-$pod" --roles "$t" --host "$host" \
   --job "$job" --pod "$pod" --ddp "$host:29511"
 ```
 

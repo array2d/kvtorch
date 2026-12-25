@@ -3,7 +3,7 @@ from pathlib import Path
 
 import torch
 
-from kvtorch import cluster
+from tutorial.common import cluster
 from kvtorch.kvspace import connect, exclusive, published_number, watch_reach
 from kvtorch.kvtorch import copy_fields, publishing_state, read_state, read_training_state, scalars
 

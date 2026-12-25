@@ -69,6 +69,8 @@ with connect(directory) as space:
 |---|---|
 | [deepx-heap-cuda bindings](https://github.com/array2d/deepx-heap-cuda/tree/5e50bfb39038f79c76993be9fd1d129467499bfb/bindings/py) | Allocate GPU memory, export and revoke handles and map read-only or writable storage independently of KVSpace and PyTorch |
 | [KVSpace bindings](https://github.com/array2d/kvspace/tree/47b3c62076cbce435fd8b22ce22896798e05ac4c/bindings/py) | Address and allocate values, read and write XValue attributes and map host memory |
+| [keys.py](../kvtorch/keys.py) | Encode typed path segments and translate dotted field names |
+| [config.py](../kvtorch/config.py) | Read and write typed configuration trees |
 | [kvspace.py](../kvtorch/kvspace.py) | Manage slot locks, counters, wakeups and GPU handle publication. A mapping retains its shared lock until the last view disappears |
 | [kvtorch.py](../kvtorch/kvtorch.py) | Map memory to PyTorch tensors, bind AdamW, read and write state and operate input rings |
 | [activations.py](../kvtorch/activations.py) | Save values for backward and optionally trace operator outputs into a host slot |

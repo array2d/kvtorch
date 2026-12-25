@@ -9,7 +9,7 @@ import torch.distributed as distributed
 from torch.nn.parallel import DistributedDataParallel
 from torchvision.models.vision_transformer import VisionTransformer
 
-from kvtorch import cluster
+from tutorial.common import cluster
 from kvtorch.kvspace import connect, exclusive, load_counter, published_number, store_counter, watch, watch_reach
 from kvtorch.kvtorch import (
     RegisteredAdamW, commit_state, read_ring, read_state,

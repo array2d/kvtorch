@@ -2,8 +2,8 @@
 import sys
 from pathlib import Path
 
-from kvtorch.cluster import settings
-from kvtorch.datasets import raw
+from tutorial.common.cluster import settings
+from tutorial.common.datasets import raw
 from kvtorch.kvspace import connect
 from kvtorch.kvtorch import write_tensor
 import torch

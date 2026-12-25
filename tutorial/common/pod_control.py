@@ -2,9 +2,9 @@
 import argparse
 from pathlib import Path
 
-from kvtorch.cluster import reserve_ranks
+from tutorial.common.cluster import reserve_ranks
 from kvtorch.config import write_config
-from kvtorch.control import Control
+from tutorial.common.control import Control
 from kvtorch.kvspace import LANGTYPE, connect, exclusive, load_counter, store_counter, watch_reach
 
 

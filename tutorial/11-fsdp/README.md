@@ -12,8 +12,8 @@ Use the [environment setup](../../docs/multinode.md#prepare-each-machine) in eac
 t=tutorial/11-fsdp
 job=trial-alice
 root="/ephstorage/kvtorch-data/runs/$job"
-python3 -m kvtorch.datasets --download alice
-python3 -m kvtorch.fsdp "$t/config.json" --pods 2
+python3 -m tutorial.common.datasets --download alice
+python3 -m tutorial.common.fsdp "$t/config.json" --pods 2
 ```
 
 Use these variables with the [coordinator and launcher commands](../../docs/multinode.md#launch). The [default configuration](config.json) uses eight GPUs per pod, four windows of 128 bytes per rank and two optimizer updates. Each checkpoint requires all 16 shards. Inspect the final snapshot on each pod with the launcher's exact `run=` directory.

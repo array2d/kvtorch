@@ -8,7 +8,7 @@ A 100B decoder needs roughly 200 GB for BF16 weights alone. Replicating that mod
 | [12 · Recompute](../tutorial/12-fsdp-recompute/) | BF16 block storage and non-reentrant activation checkpointing | Compare recomputation on and off at equal sequence length |
 | [13 · CPU offload](../tutorial/13-fsdp-offload/) | Move shards and optimizer work to host memory | Budget host RAM, transfers and archive space |
 
-These examples use PyTorch 2.7 FSDP2 and NCCL on a fixed one-dimensional mesh. The [decoder](../kvtorch/fsdp.py) starts on the meta device. It applies `fully_shard` to each block and then to the root before allocating the local shards with `to_empty`. Training processes own the live DTensors and NCCL collectives. KVSpace owns the local configuration, input corpus, rank reports and checkpoint shards. No remote shared-memory access is required.
+These examples use PyTorch 2.7 FSDP2 and NCCL on a fixed one-dimensional mesh. The [decoder](../tutorial/common/fsdp.py) starts on the meta device. It applies `fully_shard` to each block and then to the root before allocating the local shards with `to_empty`. Training processes own the live DTensors and NCCL collectives. KVSpace owns the local configuration, input corpus, rank reports and checkpoint shards. No remote shared-memory access is required.
 
 ## The 100B run
 
@@ -31,7 +31,7 @@ The peak is `torch.cuda.max_memory_allocated()`. It excludes CUDA context, commu
 Estimate memory on a CPU with the [build environment](start.md#cpu-quickstart). The planner constructs shapes without allocating model weights.
 
 ```sh
-python3 -m kvtorch.fsdp tutorial/13-fsdp-offload/100b.json --pods 2
+python3 -m tutorial.common.fsdp tutorial/13-fsdp-offload/100b.json --pods 2
 ```
 
 - FP32 parameters, gradients and two FP32 AdamW moments cost 16 bytes per element, or **93.76 GiB per rank** here. BF16 computation alone leaves these persistent allocations unchanged.

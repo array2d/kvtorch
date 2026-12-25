@@ -16,9 +16,9 @@ from torch.utils.checkpoint import checkpoint as recompute
 
 from . import shards
 from .cluster import rank_root, report, settings
-from .config import write_config
+from kvtorch.config import write_config
 from .datasets import indices
-from .kvspace import connect, exclusive, inline_value, store_counter, watch_reach
+from kvtorch.kvspace import connect, exclusive, inline_value, store_counter, watch_reach
 
 
 class Block(nn.Module):

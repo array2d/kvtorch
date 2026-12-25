@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 
 import torch
-from kvtorch import shards
-from kvtorch.fsdp import plan, ShardAdamW
+from tutorial.common import shards
+from tutorial.common.fsdp import plan, ShardAdamW
 from kvtorch.kvspace import connect
 from kvtorch.kvtorch import _value
 
@@ -67,7 +67,7 @@ class ShardTest(unittest.TestCase):
             with connect(path) as space, self.assertRaises(FileNotFoundError):
                 shards.validate(space, meta, {"head.weight": (4, 2)})
 
-    @patch("kvtorch.fsdp.local_view", side_effect=lambda tensor, *args: tensor.detach())
+    @patch("tutorial.common.fsdp.local_view", side_effect=lambda tensor, *args: tensor.detach())
     def test_local_update(self, _):
         torch.manual_seed(91)
         for dtype in (torch.float32, torch.bfloat16):

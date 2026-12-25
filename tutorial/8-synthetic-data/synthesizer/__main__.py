@@ -3,7 +3,7 @@ import sys
 
 import torch
 
-from kvtorch import cluster
+from tutorial.common import cluster
 from kvtorch.kvspace import connect, exclusive, load_counter
 from kvtorch.kvtorch import scalars, write_ring
 

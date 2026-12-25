@@ -3,10 +3,10 @@ from pathlib import Path
 
 import torch
 
-from .config import read_config, write_config
-from .keys import field_path
-from .kvspace import connect, inline_value, LANGTYPE
-from .kvtorch import _value, copy_tensor, encode_langtype, write_tensor
+from kvtorch.config import read_config, write_config
+from kvtorch.keys import field_path
+from kvtorch.kvspace import connect, inline_value, LANGTYPE
+from kvtorch.kvtorch import _value, copy_tensor, encode_langtype, write_tensor
 
 
 def bounds(rows, rank, world):

@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 
-from kvtorch.fsdp import checkpoint
+from tutorial.common.fsdp import checkpoint
 
 
 if __name__ == "__main__":

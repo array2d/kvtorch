@@ -14,7 +14,7 @@ Use [UCI Optical Recognition of Handwritten Digits](https://archive.ics.uci.edu/
 t=tutorial/1-ddp-vit
 job=trial-opt
 root="$PWD/jobs/$job"
-python3 -m kvtorch.datasets --download opt
+python3 -m tutorial.common.datasets --download opt
 ```
 
 Run the [coordinator and launchers](../../docs/multinode.md#launch) with those variables. With 16 examples per rank and 2 microbatches per update, the job processes 1,024 distinct examples and commits steps 1 and 2. Use the [global restart procedure](../../docs/multinode.md#resume-and-failure-boundaries) after a pod failure.

@@ -12,7 +12,7 @@ Use [UCI Wine Quality](https://archive.ics.uci.edu/dataset/186) with [config.jso
 t=tutorial/10-host
 job=trial-wine
 root="$PWD/jobs/$job"
-python3 -m kvtorch.datasets --download wine
+python3 -m tutorial.common.datasets --download wine
 ```
 
 Run the [coordinator and launchers](../../docs/multinode.md#launch) with those variables. With 32 examples per rank and 1 microbatch per update, the job processes 1,024 distinct examples and commits steps 1 and 2. Use the [global restart procedure](../../docs/multinode.md#resume-and-failure-boundaries) after a pod failure.

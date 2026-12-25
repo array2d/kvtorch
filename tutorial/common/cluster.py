@@ -7,10 +7,10 @@ import socket
 import torch
 import torch.distributed as dist
 
-from .config import read_config, write_config
+from kvtorch.config import read_config, write_config
 from .datasets import image_batch, indices, load
-from .kvspace import connect, load_counter, published_number, store_counter, watch_reach
-from .kvtorch import (
+from kvtorch.kvspace import connect, load_counter, published_number, store_counter, watch_reach
+from kvtorch.kvtorch import (
     _value, read_frozen_parameters, read_ring, read_state, read_training_state, reserve_state,
     write_ring, write_tensor,
 )

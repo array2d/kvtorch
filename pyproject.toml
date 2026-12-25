@@ -7,10 +7,10 @@ name = "kvtorch"
 version = "0.1.0"
 description = "PyTorch state mapped to KVSpace: host tensors, device handles, published records and training state binding"
 requires-python = ">=3.10"
-dependencies = ["deepx-heap-cuda", "kvspace", "numpy", "torch"]
+dependencies = ["deepx-heap-cuda", "kvspace", "torch"]
 
 [tool.setuptools.packages.find]
 include = ["kvtorch*"]
 
 [project.optional-dependencies]
-tutorial = ["torchvision"]
+tutorial = ["numpy", "torchvision"]

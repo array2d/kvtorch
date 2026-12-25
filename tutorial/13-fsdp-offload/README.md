@@ -12,8 +12,8 @@ Use the [environment setup](../../docs/multinode.md#prepare-each-machine) in eac
 t=tutorial/13-fsdp-offload
 job=trial-shelley
 root="/ephstorage/kvtorch-data/runs/$job"
-python3 -m kvtorch.datasets --download shelley
-python3 -m kvtorch.fsdp "$t/config.json" --pods 2
+python3 -m tutorial.common.datasets --download shelley
+python3 -m tutorial.common.fsdp "$t/config.json" --pods 2
 ```
 
 Use these variables with the [coordinator and launcher commands](../../docs/multinode.md#launch). The [default configuration](config.json) uses eight GPUs per pod, four windows of 128 bytes per rank and two optimizer updates. Each checkpoint requires all 16 shards. Inspect the final snapshot on each pod with the launcher's exact `run=` directory.
@@ -31,13 +31,13 @@ Check host RAM and storage first. The large profile omits the optional `determin
 ```sh
 job=trial-shelley-100b
 root="/ephstorage/kvtorch-data/runs/$job"
-python3 -m kvtorch.fsdp "$t/100b.json" --pods 2
+python3 -m tutorial.common.fsdp "$t/100b.json" --pods 2
 ```
 
 On pod 0 start the coordinator.
 
 ```sh
-python3 -m kvtorch.coordinator "$root/control" --host "$host" --job "$job" \
+python3 -m tutorial.common.coordinator "$root/control" --host "$host" --job "$job" \
   --pods 2 --config "$t/100b.json" --targets 1 --store-timeout 1500
 ```
 
@@ -45,7 +45,7 @@ Start a launcher on each pod. Set `pod=1` on the second machine.
 
 ```sh
 pod=0
-python3 -m kvtorch.launch "$root/pod-$pod" --roles "$t" --host "$host" \
+python3 -m tutorial.common.launch "$root/pod-$pod" --roles "$t" --host "$host" \
   --job "$job" --pod "$pod" --ddp "$host:29511" --store-timeout 1500 --timeout 1750
 ```
 

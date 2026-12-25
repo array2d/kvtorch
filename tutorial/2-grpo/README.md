@@ -14,7 +14,7 @@ Use [UCI Pen-Based Recognition of Handwritten Digits](https://archive.ics.uci.ed
 t=tutorial/2-grpo
 job=trial-pen
 root="$PWD/jobs/$job"
-python3 -m kvtorch.datasets --download pen
+python3 -m tutorial.common.datasets --download pen
 ```
 
 Run the [coordinator and launchers](../../docs/multinode.md#launch) with those variables. With 16 examples per rank and 2 microbatches per update, the job processes 1,024 distinct examples and commits steps 1 and 2. Use the [global restart procedure](../../docs/multinode.md#resume-and-failure-boundaries) after a pod failure.

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
-from kvtorch.control import Control, encode
+from tutorial.common.control import Control, encode
 
 
 def coordinate(args):

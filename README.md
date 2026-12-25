@@ -23,4 +23,4 @@ On each pod, readers map registered tensors on the same GPU without copying. Arc
 
 **[100B on 16 GPUs](docs/fsdp.md)** · FSDP2 and CPU offload let each rank update and checkpoint its own rows. We verified one global update and save.
 
-[CPU quickstart](docs/start.md) · [13 tutorials by role](docs/roles.md) · [Two pods, 16 GPUs](docs/multinode.md) · [Typed keys and tensor lifetime](docs/state.md)
+[CPU quickstart](docs/start.md) · [Core package](docs/start.md#core-and-tutorial-packages) · [13 tutorials by role](docs/roles.md) · [Two pods, 16 GPUs](docs/multinode.md) · [Typed keys and tensor lifetime](docs/state.md)

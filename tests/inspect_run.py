@@ -7,9 +7,9 @@ from pathlib import Path
 
 import torch
 
-from kvtorch.cluster import rank_root, settings
+from tutorial.common.cluster import rank_root, settings
 from kvtorch.config import read_config
-from kvtorch.datasets import indices, load
+from tutorial.common.datasets import indices, load
 from kvtorch.kvspace import connect, load_counter, published_number
 from kvtorch.kvtorch import _value, read_state
 
