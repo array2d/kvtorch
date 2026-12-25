@@ -1,6 +1,6 @@
 # Video restoration with a shared CUDA ring
 
-One decoder process per pod runs a C++ thread per local GPU. Each thread writes an eight-frame clip and a reference plane into a two-slot GPU ring. A trainer maps the registered allocation once, borrows a slot by index and passes that view to the compiled model. No decoded batch crosses host memory. The trainer acknowledges the slot after a CUDA event confirms that the stream has finished using it.
+One decoder process per pod runs a C++ thread pool per local GPU. Each thread decodes clips with FFmpeg NVDEC and packs an eight-frame clip and a reference plane into a GPU ring of `ring_slots` batch slots (default 16 for HD profiles, 2 for the 320 × 180 Xiph profile). A trainer maps the registered allocation once, borrows a slot by index and passes that view to the compiled model. No decoded batch crosses host memory. The trainer acknowledges the slot after a CUDA event confirms that the stream has finished using it.
 
 The model learns to remove compression artifacts added by a second encode. The target is the fifth frame of an eight-frame clip before H.264 compression. Both inputs and targets use luma only. [See the dataset, measurements and correctness checks](../../docs/video.md).
 
@@ -48,6 +48,12 @@ The default high-load run uses `torch.compile` with Inductor, 512 channels and 1
 
 Keep `world × batch ≤ 375` to avoid duplicate training clips within an update. For validation, `eval_batch` defaults to `batch` and must satisfy `eval_batch ≤ batch` and `world × eval_batch ≤ 75`. The high-load profile scores four held-out clips per GPU. Padding in the last slot is excluded from PSNR. Set `peak_tflops` to the dense BF16 peak per device for MFU on other hardware.
 
+## Higher-resolution profiles
+
+The same roles decode 1080p and 2160p H.264 sources when the configuration adds `source_height`, `source_frames` (32 or 64) and `dataset` set to `hd-{height}-{frames}`. Caches live under `$KVTORCH_DATA` and are prepared once per pod with `benchmarks/video_hd/prepare.py`. Build `benchmarks/video_hd/build/hd.so` on each pod and point `HD_DECODER_LIBRARY` at it. `decode_threads` sets how many C++ decode lanes each GPU runs; `ring_slots` sets the ring depth. The default ring depth for HD profiles is 16, and the trainer maps slot `n % ring_slots`.
+
+A 16-lane, 16-slot ring matches or exceeds the native PyTorch NVDEC DataLoader on every prepared profile at `steps=10, warmup=3, batch=8`. See `benchmarks/video_hd/threaded.py` for the PyAV multi-thread comparison on the same queues.
+
 ## KVSpace keys
 
 Braces indicate alternatives and repeated entries. Each pod has a local cache, an attempt directory and an archive.
@@ -64,6 +70,7 @@ xiph-v1
 run
   /configuration/{dataset,backend,decoder,workers_per_pod,batch,steps,warmup,width,lr,seed,accumulation}
   /configuration/{eval_batch,peak_tflops,autotune}    high-load profile
+  /configuration/{source_height,source_frames,decode_threads,ring_slots}    HD profile
   /job/{job,pod,pods,session}
   /job/restore/{snapshot,step}
   /control/{ready,requested,saved,committed}
@@ -74,7 +81,7 @@ run/input
   /input/source/sha256
   /input/rank/@uint32:{global_rank}/
     ids          int64 [remaining steps + 1, batch]
-    frames       CUDA handle → uint8 [2, batch, 9, 180, 320]
+    frames       CUDA handle → uint8 [ring_slots, batch, 9, 180, 320]
     published    uint64 written by the decoder
     consumed     uint64 written by the trainer
 

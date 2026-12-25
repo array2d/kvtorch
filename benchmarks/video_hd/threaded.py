@@ -1,4 +1,4 @@
-"""Run PyAV threads against the same two-slot queues as tutorial 17's C++ producer."""
+"""Run PyAV threads against the same slot ring as tutorial 17's C++ producer."""
 
 import ctypes as C
 import os

@@ -123,13 +123,13 @@ decoder process                C++ worker per GPU → NVDEC → pack into GPU sl
                  ↓                                      ↓
 local KVSpace                  typed handle + IDs + published / consumed
                  ↓                                      ↓
-training rank                  map once → slot[n % 2] → compiled model → CUDA event
+training rank                  map once → slot[n % ring_slots] → compiled model → CUDA event
                  └────────────────── return slot after event ────────────┘
 ```
 
-For each global rank the decoder owns a CUDA allocation registered through deepx-heap-cuda. KVSpace holds its device handle, dtype and shape. The trainer opens a read-only mapping and checks that its PyTorch storage starts at the mapped address. Each slot is a `uint8[batch,9,180,320]` view. Eight planes are decoded inputs and the ninth is the reference. The two slots occupy 16,588,800 bytes per rank at batch 16 and 4,147,200 bytes at batch 4.
+For each global rank the decoder owns a CUDA allocation registered through deepx-heap-cuda. KVSpace holds its device handle, dtype and shape. The trainer opens a read-only mapping and checks that its PyTorch storage starts at the mapped address. Each slot is a `uint8[batch,9,180,320]` view. Eight planes are decoded inputs and the ninth is the reference. The two slots occupy 16,588,800 bytes per rank at batch 16 and 4,147,200 bytes at batch 4. The HD profiles use a deeper ring: `ring_slots` defaults to 16, and each slot layout is the same `uint8[batch,9,180,320]`, so 16 slots at batch 8 take 8,294,400 bytes per rank.
 
-1. For zero-based batch `n`, the producer waits until `n < consumed + 2`. It packs the pitched decoder surfaces and reference into slot `n % 2`, synchronizes its CUDA work and publishes `n + 1` with release ordering.
+1. For zero-based batch `n`, the producer waits until `n < consumed + ring_slots`. It packs the pitched decoder surfaces and reference into slot `n % ring_slots`, synchronizes its CUDA work and publishes `n + 1` with release ordering.
 2. The trainer waits for `published > n` with acquire ordering and passes the slot view to the model. Normalization is part of model computation. No batch clone, host staging or trainer-side transfer is required.
 3. After backward and the update, the trainer waits for a CUDA event on the current stream and advances `consumed`. The producer retains the allocation through the final evaluation acknowledgment. Any added stream that reads the slot must join before acknowledgment.
 

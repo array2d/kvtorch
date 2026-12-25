@@ -40,7 +40,7 @@ def run_decoder(run, stack):
         raise ValueError("invalid video schedule")
     roots = [f"/input/rank/@uint32:{job['pod'] * workers + i}/" for i in range(workers)]
     devices = []
-    slots = int(cfg.get("ring_slots", 2)) if "source_height" in cfg else 2
+    slots = int(cfg.get("ring_slots", 16)) if "source_height" in cfg else 2
     shape = (slots, batch, 9, 180, 320)
     with connect(Path(os.environ["KVTORCH_DATA"]) / cfg["dataset"]) as cache:
         targets = _value(cache, "/video/target")
