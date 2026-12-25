@@ -1,28 +1,72 @@
 # kvtorch
 
-**Give training state an address so PyTorch components can evolve independently.** [KVSpace](https://github.com/array2d/kvspace) allocates memory that components can address by typed keys.
+**kvtorch gives PyTorch training state an address so components can evolve independently.** A reader can open one AdamW tensor without importing the model. A team can replace a live DPO scorer with a cache without changing the trainer.
 
-The idea began in [KVLang](https://kvlang.com/), where KVSpace holds data structures, values and thread stacks. [deepx-infer](https://github.com/array2d/deepx-infer) uses it for inference weights, execution plans and caches. **kvtorch brings the same idea to training.** A separate process can open one AdamW tensor by key without importing the model.
+[CPU quickstart](docs/start.md) · [13 tutorials by training method](docs/roles.md#training-methods) · [Memory model](docs/state.md) · [Multi-node training](docs/multinode.md) · [100B experiment](docs/fsdp.md#the-100b-run)
+
+## Why give training state an address?
+
+A trainer, a rollout worker and a checkpoint writer all need access to model weights. They may live in different repositories, run in different processes and need the weights at different times. **How can they agree on which update is safe to read without importing each other’s code?**
+
+Our starting point was [KVLang](https://kvlang.com/). Its runtime uses [KVSpace](https://github.com/array2d/kvspace) to store data structures, values and thread stacks. KVSpace allocates memory and lets programs locate it by a typed key or by an anchor and a subkey. Two processes can use the same key even when they map the memory at different virtual addresses.
+
+[deepx-infer](https://github.com/array2d/deepx-infer) applies this idea to inference weights, execution plans and session caches. **kvtorch brings it to training**, where values change as the model learns. The writer prepares an update in a spare slot, then publishes it by advancing a counter. A reader sees a complete update and can hold a tensor view until it finishes. The writer waits before reusing that storage.
+
+## Read one optimizer tensor
+
+Follow the [CPU setup](docs/start.md#cpu-quickstart) on Linux or macOS to build KVSpace and set the Python paths. From the repository root, start a Wine Quality training run and stop after three updates.
+
+```sh
+export RUN=$(mktemp -d)/training
+python3 tutorial/10-host/training "$RUN" init --steps 8
+python3 tutorial/10-host/training "$RUN" train --until 3
+```
+
+Open a fresh Python process in the same shell. Read the first moment that AdamW maintains for the weights of layer 0.
+
+```python
+import os
+from kvtorch.kvspace import connect, published_number
+from kvtorch.kvtorch import read_state
+
+with connect(os.environ["RUN"]) as space:
+    step = published_number(space, "training")
+    key = "optimizer.0.weight.exp_avg"
+    moment = read_state(space, "training", [key])[key]
+    print(step, moment.shape, moment.dtype)
+    # 3 torch.Size([16, 11]) torch.float32
+```
+
+Update 3 selects slot 1. The [typed path](docs/state.md#typed-keys-and-values) distinguishes the slot index, the layer index and the field names.
+
+```text
+/training/slot/@uint8:1/optimizer/@uint32:0/weight/exp_avg
+```
+
+Exit the reader or release its views before continuing with `python3 tutorial/10-host/training "$RUN" train`. The trainer restores the last published state and finishes at step 8.
 
 ## Replace a DPO scorer
 
-With fixed inputs and reference weights, swap live scoring for a lookup by sample ID. The [trainer](tutorial/5-dpo/) stays unchanged.
+In [direct preference optimization](tutorial/5-dpo/), a frozen reference model scores the chosen and rejected responses. With fixed inputs and reference weights, a cache can serve those scores by sample ID. The trainer needs the scores in the original batch order regardless of how the scorer produced them.
 
-| Role | Contract |
+| Role | Responsibility in this example |
 |---|---|
-| Input | Publish sample IDs, images and preference pairs. |
-| Loss | Publish both log probabilities in input order, then advance `/reference/written`. |
-| Training | Compute loss and publish weights, gradients, AdamW state and the input cursor together. |
-| State | Keep GPU memory alive and archive complete updates. |
+| [Input](tutorial/5-dpo/dataloader/) | Publish sample IDs, images and preference pairs built from Semeion digit labels. |
+| [Loss](tutorial/5-dpo/reference/) | Publish both reference log probabilities in input order, then advance `/reference/written`. |
+| [Training](tutorial/5-dpo/training/) | Compute the differentiable loss in PyTorch and publish weights, gradients, AdamW state and the input cursor together. |
+| [State](tutorial/5-dpo/checkpoint/) | Keep registered GPU memory alive in the [holder](tutorial/5-dpo/holder/) and archive complete updates. |
 
-[CPU test](docs/scorer.md) · Both scorers matched exactly on 32 pairs, the loss and all 20 model fields after one update.
+In the [CPU comparison](docs/scorer.md), live and cached scoring produced identical log probabilities for 32 pairs. The loss and all 20 model fields matched exactly after one update.
 
-## Recover together
+To adopt this pattern, choose one boundary in your training loop. Agree on the keys, shapes, dtypes, sample order and publication rule. Give each data key [one writer](docs/state.md#one-writer-per-data-key). Once the trainer uses that contract, each producer can ship independently.
 
-If training stops after microbatch 13, a surviving holder lets it resume at 14. If GPU memory is lost and the archive covers batch 8, replay from 9.
+## Recover a complete update
 
-Readers map registered tensors on the same GPU without copying. Across pods, trainers use NCCL. The coordinator commits a checkpoint once every pod confirms the same step.
+- **One host.** If training stops after microbatch 13 and the holder retains the published GPU state, resume at 14. If GPU memory is lost and the last archive covers batch 8, replay from 9. [Recovery walkthrough](tutorial/1-ddp-vit/README.md#recovery)
+- **Multiple pods.** KVSpace manages memory locally. Readers on the same GPU can map registered tensors without copying. Archiving copies them to host memory. Trainers communicate through NCCL. The [coordinator](docs/control.md) exchanges metadata and commits a checkpoint after every pod confirms the same snapshot.
 
-[100B on 16 GPUs](docs/fsdp.md) · We verified one FSDP2 update and save with CPU offload.
+## What we have tested
 
-[CPU quickstart](docs/start.md) · [13 tutorials](docs/roles.md) · [Two pods](docs/multinode.md) · [Memory model](docs/state.md)
+The [13 tutorials](docs/roles.md) cover DDP, preference learning, distillation, agent rollouts and FSDP2. Each role directory can run from its own checkout. The [CPU regression suite](docs/start.md#test-more-roles) checks real inputs, role isolation, shard recovery and interrupted checkpoints.
+
+In the [100B experiment](docs/fsdp.md#the-100b-run), 16 A800 GPUs across two pods trained a decoder with FSDP2 and CPU offload. Each rank updated and saved its own rows. We verified one optimizer update and a globally committed checkpoint. Sustained throughput, convergence and recovery at that scale remain unverified.

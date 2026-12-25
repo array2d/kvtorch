@@ -26,7 +26,7 @@ The first thirteen rows link to runnable examples. Each supports [multinode trai
 | [7 · Agent RL](../tutorial/7-agent-rl/) | Evaluate actions over time | Simulated repeated actions | Discounted rewards and clipped group objective | Horizon, seed and policy version |
 | [8 · Data augmentation](../tutorial/8-synthetic-data/) | Update classifier | Augmented Kuzushiji-49 images | Cross-entropy | Noise scale, seed and batch |
 | [9 · Agent with tools](../tutorial/9-agent-tool-rl/) | Update policy without conditioning on observations | Simulated tool observations | Discounted action rewards | Ring holds observations. External calls would need a durable log |
-| [10 · Host state](../tutorial/10-host/) | CPU network or distributed MLP | Generated features or wine data | Mean squared error | Host slots. CPU mode also saves RNG, activations and optional traces |
+| [10 · Host state](../tutorial/10-host/) | CPU network or distributed MLP | 11 standardized wine features | Mean squared error | Host slots. CPU mode also saves RNG, activations and optional traces |
 | [11 · FSDP2](../tutorial/11-fsdp/) | Update local rows of a decoder | Disjoint windows of *Alice* | Next-byte cross-entropy | Every rank saves its own shard |
 | [12 · FSDP2 with recomputation](../tutorial/12-fsdp-recompute/) | Recompute blocks in backward | Longer windows of *Pride and Prejudice* | Next-byte cross-entropy | BF16 block weights and gradients, FP32 moments |
 | [13 · FSDP2 with offload](../tutorial/13-fsdp-offload/) | Compute on GPU and update on CPU | Windows of *Frankenstein* | Next-byte cross-entropy | Validate all local shards and commit across pods, including the [100B run](fsdp.md) |
