@@ -1,0 +1,117 @@
+import os
+import sys
+from contextlib import ExitStack
+from datetime import timedelta
+
+import torch
+import torch.distributed as distributed
+from torch.nn.parallel import DistributedDataParallel
+from torchvision.models.vision_transformer import VisionTransformer
+
+from kvtorch.kvspace import connect, exclusive, load_counter, published_number, store_counter, watch, watch_reach
+from kvtorch.kvtorch import (
+    RegisteredAdamW, commit_state, read_ring, read_state,
+    read_training_state, restore_adamw, scalars, training_progress,
+)
+
+
+def admit(directory, number, rank):
+    if rank:
+        watch_reach(directory, "/control/admitted", number)
+        return
+    watch_reach(directory, "/synthesizer/written", number)
+    with connect(directory) as kvspace:
+        if load_counter(kvspace, "/control/admitted") == number:
+            return
+    watch(directory, "/control/paused", lambda paused: not paused)
+    with connect(directory) as kvspace:
+        store_counter(kvspace, "/control/admitted", number)
+
+
+def inputs(directory, number, partition, device):
+    with connect(directory) as kvspace:
+        data = read_ring(kvspace, "synthesizer", number, ("image", "target"))
+    return data["image"][partition].to(device), data["target"][partition].to(device)
+
+
+def train(directory, device, rank, settings):
+    with torch.cuda.device(0):
+        torch.cuda.synchronize()
+    with torch.cuda.device(0), connect(directory) as kvspace:
+        architecture = scalars(kvspace, "/model/")
+        begin = published_number(kvspace, "training")
+        state = read_training_state(kvspace) if rank else read_state(kvspace, "training")
+    torch.manual_seed(settings["seed"])
+    scaler = torch.amp.GradScaler("cuda", enabled=settings["mixed_precision"])
+    if rank == 0:
+        with torch.device("meta"):
+            model = VisionTransformer(**architecture)
+        optimizer = RegisteredAdamW(model, scaler, state, directory)
+    else:
+        with torch.device(device):
+            model = VisionTransformer(**architecture)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=settings["learning_rate"], foreach=False)
+        restore_adamw(model, optimizer, scaler, state)
+    step = state["step"].item()
+    del state
+    if settings["compiled"]:
+        model.compile()
+    network = DistributedDataParallel(model, device_ids=[device.index], init_sync=False)
+    batch = settings["local_batch"]
+    partition = slice(rank * batch, (rank + 1) * batch)
+    total = settings["epochs"] * settings["batches_per_epoch"]
+    print(f"rank={rank} resume={begin} learning_rate={optimizer.param_groups[0]['lr']}", flush=True)
+    for number in range(begin + 1, total + 1):
+        admit(directory, number, rank)
+        images, targets = inputs(directory, number, partition, device)
+        torch.manual_seed(settings["seed"] + number * settings["processes"] + rank)
+        accumulated = number % settings["accumulation"]
+        with ExitStack() as release:
+            pending = [(parameter, parameter.grad) for parameter in model.parameters() if parameter.grad is not None]
+            optimizer.zero_grad(set_to_none=True)
+            if rank == 0:
+                optimizer.prepare(release, number, step, not accumulated)
+            with torch.autocast("cuda", enabled=settings["mixed_precision"]):
+                logits = network(images)
+            loss = torch.nn.functional.cross_entropy(logits.float(), targets)
+            scaler.scale(loss / settings["accumulation"]).backward()
+            for parameter, gradient in pending:
+                parameter.grad.add_(gradient)
+            del pending
+            if not accumulated:
+                scaler.step(optimizer)
+                scaler.update()
+                step = int(optimizer.state[next(model.parameters())]["step"].item())
+            metrics = optimizer.batch_metrics(number, scaler) if rank == 0 else torch.empty(2, device=device)
+            torch.stack((loss.detach(), loss.detach()), out=metrics)
+            distributed.all_reduce(metrics)
+            metrics /= settings["processes"]
+            if rank == 0:
+                torch.cuda.current_stream().synchronize()
+                fields = training_progress(model, optimizer, scaler, step=step, accumulated=accumulated,
+                                           epoch=number // settings["batches_per_epoch"], consumed=number)
+                commit_state(directory, "training", number, fields)
+                del fields
+            if not accumulated:
+                optimizer.zero_grad(set_to_none=True)
+
+
+def main(directory):
+    rank = int(os.environ["RANK"])
+    with connect(directory) as kvspace:
+        settings = scalars(kvspace, "/configuration/")
+    if any(int(os.environ[key]) != settings["processes"] for key in ("WORLD_SIZE", "LOCAL_WORLD_SIZE")):
+        raise ValueError("training requires the configured group on a single host")
+    device = torch.device("cuda", 0 if settings["shared_device"] else int(os.environ["LOCAL_RANK"]))
+    torch.cuda.set_device(device)
+    torch.use_deterministic_algorithms(True)
+    with exclusive(directory, f"training-{rank}"):
+        distributed.init_process_group("gloo" if settings["shared_device"] else "nccl", timeout=timedelta(seconds=180))
+        try:
+            train(directory, device, rank, settings)
+        finally:
+            distributed.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

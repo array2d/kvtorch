@@ -144,6 +144,11 @@ gradient = open_tensor(directory, "gradient.heads.head.weight")
 - [2-grpo](tutorial/2-grpo/)：GRPO，组内相对优势与裁剪目标
 - [3-finetune](tutorial/3-finetune/)：微调，监督交叉熵
 - [4-qlora](tutorial/4-qlora/)：QLoRA，冻结基座 + 低秩适配器
+- [5-dpo](tutorial/5-dpo/)：DPO，偏好对与参考模型
+- [6-distill](tutorial/6-distill/)：知识蒸馏，teacher 只读权重
+- [7-agent-rl](tutorial/7-agent-rl/)：Agent RL，多步动作与折扣奖励
+- [8-synthetic-data](tutorial/8-synthetic-data/)：数据合成，生成式数据角色
+- [9-agent-tool-rl](tutorial/9-agent-tool-rl/)：Agent 工具调用 RL，观测与动作
 
 ## 构建与验证
 
