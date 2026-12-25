@@ -259,6 +259,7 @@ def train(run, archive, local):
             or world != int(os.environ["WORLD_SIZE"]) or not 0 <= local < cfg["workers_per_pod"]):
         raise ValueError("expected a fixed multi-GPU NCCL topology")
     torch.cuda.set_device(local)
+    torch.use_deterministic_algorithms(cfg["fsdp"].get("deterministic", False))
     with exclusive(run, f"training-{local}"):
         dist.init_process_group("nccl", timeout=timedelta(seconds=180))
         try:

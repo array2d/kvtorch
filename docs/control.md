@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Two-pod walkthrough](multinode.md)
 
-KVSpace allocates and addresses local shared memory. A request to save step 400 needs a shared decision and a receipt from every pod. It needs no remote access to tensor storage. Training processes manage gradient and metric collectives with PyTorch DDP.
+KVSpace allocates and addresses local shared memory. A request to save step 400 needs a shared decision and a receipt from every pod. It needs no remote access to tensor storage. Training processes manage gradient and metric collectives with PyTorch DDP or [FSDP2](fsdp.md).
 
 | Record | Writer | Readers and scope |
 |---|---|---|

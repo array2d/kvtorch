@@ -17,6 +17,7 @@
   "fsdp": {
     "recompute": false,
     "cpu_offload": false,
-    "block_dtype": "float32"
+    "block_dtype": "float32",
+    "deterministic": true
   }
 }

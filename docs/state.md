@@ -12,7 +12,7 @@ Suppose a single-host training group has published microbatch **13** and the lat
 | Registered memory is also lost | Restore the complete archive in a fresh directory and replay from **9** |
 | Only the checkpoint process exits | Training continues. Restart the archiver to select a complete publication |
 
-The trainer publishes parameters, gradients, AdamW state and the consumed batch together. A restart can recover partial gradient accumulation. See the [single-host procedure](../tutorial/1-ddp-vit/README.md#recovery). For multiple pods the [global manifest](multinode.md#resume-and-failure-boundaries) selects the common checkpoint.
+The trainer publishes parameters, gradients, AdamW state and the consumed batch together. A restart can recover partial gradient accumulation. See the [single-host procedure](../tutorial/1-ddp-vit/README.md#recovery). For sharded models, see [FSDP2 checkpoint ownership](fsdp.md#one-checkpoint-across-ranks). For multiple pods the [global manifest](multinode.md#resume-and-failure-boundaries) selects the common checkpoint.
 
 ## From allocation to publication
 

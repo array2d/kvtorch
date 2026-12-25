@@ -4,7 +4,7 @@
 
 ## Replace a DPO scorer
 
-With fixed inputs and reference weights, score each example once. Replace the reference model with a lookup by sample ID. The [trainer](tutorial/5-dpo/) keeps the same code.
+Cache reference scores by sample ID for fixed inputs and weights. The [trainer](tutorial/5-dpo/) keeps the same code.
 
 | Role | Contract |
 |---|---|
@@ -17,8 +17,10 @@ In the [CPU experiment](docs/scorer.md), both scorers produced identical scores 
 
 ## Recover together
 
-If a trainer exits after microbatch 13, a surviving holder lets it resume at 14. If GPU memory is lost and the last archive covers batch 8, replay from 9.
+On one host, if a trainer exits after microbatch 13, a surviving holder lets it resume at 14. If GPU memory is lost and the last archive covers batch 8, replay from 9.
 
 On each pod, readers map registered tensors on the same GPU without copying. Archiving copies to host memory. Across pods, trainers use NCCL. The coordinator exchanges only metadata and commits a checkpoint once every pod confirms the same step.
 
-[CPU quickstart](docs/start.md) · [10 tutorials by role](docs/roles.md) · [Two pods, 16 GPUs](docs/multinode.md) · [Typed keys and tensor lifetime](docs/state.md)
+**[100B on 16 GPUs](docs/fsdp.md)** · FSDP2 and CPU offload let each rank update and checkpoint its own rows. We verified one global update and save.
+
+[CPU quickstart](docs/start.md) · [13 tutorials by role](docs/roles.md) · [Two pods, 16 GPUs](docs/multinode.md) · [Typed keys and tensor lifetime](docs/state.md)

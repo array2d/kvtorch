@@ -13,11 +13,11 @@ Pick a [tutorial](roles.md#training-methods) and use its roles and `config.json`
     checkpoint   training -- NCCL -- training   checkpoint
 ```
 
-Each pod has its own shared memory. Only [pod_control](../kvtorch/pod_control.py) talks to the coordinator. It writes the startup configuration and checkpoint targets into local KVSpace. [Control records](control.md) are JSON, capped at 16 KiB each. Training processes manage DDP directly. Samples, CUDA handles and tensor contents stay off the control channel.
+Each pod has its own shared memory. Only [pod_control](../kvtorch/pod_control.py) talks to the coordinator. It writes the startup configuration and checkpoint targets into local KVSpace. [Control records](control.md) are JSON, capped at 16 KiB each. Training processes manage DDP or FSDP2 directly. Samples, CUDA handles and tensor contents stay off the control channel.
 
 ## Prepare each machine
 
-Follow the [CUDA build](start.md#cuda-build-and-tests) on Linux. Each default configuration uses eight visible GPUs per pod. Use a trusted private network with bidirectional connectivity for NCCL. This example provides no TCPStore authentication or encryption. The coordinator and the DDP rendezvous use separate ports on pod 0, 29510 and 29511.
+Follow the [CUDA build](start.md#cuda-build-and-tests) on Linux. Each default configuration uses eight visible GPUs per pod. Use a trusted private network with bidirectional connectivity for NCCL. This example provides no TCPStore authentication or encryption. The coordinator and the training rendezvous use separate ports on pod 0, 29510 and 29511.
 
 From the repository root, run this in each terminal. Replace the example host with the reachable address of pod 0. Choose a fresh job directory for each experiment. The two pods can use the same path on separate local volumes.
 
@@ -33,7 +33,7 @@ job=trial-dpo
 root="$PWD/jobs/$job"
 ```
 
-On each pod, download and verify the data once. For another tutorial, change `t`, `job` and the dataset name together. Omit the name to download all ten. The [loader](../kvtorch/datasets.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
+On each pod, download and verify the data once. For another tutorial, change `t`, `job` and the dataset name together. Omit the name to download all thirteen. The [loader](../kvtorch/datasets.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
 
 ```sh
 python3 -m kvtorch.datasets --download semeion
@@ -58,11 +58,11 @@ python3 -m kvtorch.launch "$root/pod-$pod" --roles "$t" --host "$host" \
 
 Each role can be checked out independently. Override paths with options such as `--training /repos/trainer` or `--reference /repos/scorer`. Roles share the local mount and locks. In tutorials 1–9 the holder, sampler, archiver and local training leader also need the same visible GPU 0, user and network namespace.
 
-The coordinator prints `global checkpoint=1 pods=2` and then `global checkpoint=2 pods=2`. For interactive control, replace `--targets 1 2` with `--manual` and enter increasing step numbers through the final step. The group waits between requests. The store timeout is 120 seconds. The launcher defaults to a 180-second total deadline, adjustable with `--timeout`.
+The coordinator prints `global checkpoint=1 pods=2` and then `global checkpoint=2 pods=2`. For interactive control, replace `--targets 1 2` with `--manual` and enter increasing step numbers through the final step. The group waits between requests. The store timeout defaults to 120 seconds. Override it on the coordinator and both launchers with `--store-timeout`. The launcher defaults to a 180-second total deadline, adjustable with `--timeout`.
 
 ## Inspect a run
 
-Use the exact `run=` directory printed by the launcher. On a fresh run with a single attempt, execute this on both pods.
+For [FSDP2 tutorials 11–13](fsdp.md#verify-a-run), inspect each rank separately with `tests/inspect_shards.py`. The following replica comparison applies to tutorials 1–10. Use the exact `run=` directory printed by the launcher. On a fresh run with a single attempt, execute this on both pods.
 
 ```sh
 python3 tests/inspect_run.py "$root/pod-$pod"/attempt-*/run --dump "$root/keys-$pod.json"
@@ -73,11 +73,11 @@ The check expects checkpoints at step 1 and the final step. Compare the two prin
 - **Job** settings are replicated locally under `/configuration/`. A pod stores its own ID under `/job/pod`. Control counters track its local view of the protocol.
 - **Pod** identity is a typed integer. `/pod/@uint32:{pod}/ip` records the observed address. Set `POD_IP` if hostname lookup gives the wrong address. A new address leaves the logical key stable.
 - **Rank** means `pod × workers_per_pod + local_rank`. Each local rank reports its latest sample IDs and loss, then advances its counter. These observations help diagnose missing ranks. Recovery uses the committed snapshot.
-- **Training** publishes one full replica per pod. In tutorials 1–9 the holder manages registered GPU memory and the archiver copies it to the host. Tutorial 10 publishes a host copy. The `live/checkpoint` space in 1–9 seeds device storage. Global recovery uses `archive/{snapshot}`.
+- **Training** publishes one full replica per pod in tutorials 1–10. In tutorials 1–9 the holder manages registered GPU memory and the archiver copies it to the host. Tutorial 10 publishes a host copy. The `live/checkpoint` space in 1–9 seeds device storage. Global recovery uses `archive/{snapshot}`.
 
 ## Data and results
 
-All ten configurations ran on two machines with eight A800 GPUs each, PyTorch 2.7.0 built for CUDA 12.6 and torchvision 0.22.0. Each job completed two optimizer updates and two global checkpoints. Both pods produced identical training field digests at each checkpoint. Every run had finite values and changed weights. These short tests exercise the protocol and do not measure convergence.
+See [FSDP2 and the 100B run](fsdp.md) for tutorials 11–13. The ten DDP configurations below ran on two machines with eight A800 GPUs each, PyTorch 2.7.0 built for CUDA 12.6 and torchvision 0.22.0. Each job completed two optimizer updates and two global checkpoints. Both pods produced identical training field digests at each checkpoint. Every run had finite values and changed weights. These short tests exercise the protocol and do not measure convergence.
 
 | Tutorial | Dataset key | Available rows | Distinct training samples | Changed parameter tensors | State fields |
 |---|---|---:|---:|---:|---:|

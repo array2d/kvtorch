@@ -6,14 +6,14 @@ Follow one tool call through an agent run. **Input** records what the agent did.
 
 These roles describe responsibilities. One process can serve several roles, and one role can span several repositories.
 
-- **Training** selects matching inputs and scores, runs forward and backward, accumulates gradients and updates parameters. Only Training advances `/training/published`. In the GPU vision tutorials that counts microbatches. The `step` field counts optimizer updates.
+- **Training** selects matching inputs and scores, runs forward and backward, accumulates gradients and updates parameters. Training owns publication. Each FSDP rank publishes its own shard. In the GPU vision tutorials that counts microbatches. The `step` field counts optimizer updates.
 - **Input** produces examples, preference pairs or trajectories. Loaders read datasets, inference workers sample candidates and agents record actions, observations and the behavior policy version.
 - **Loss** defines the objective. Detached outputs such as teacher logits, rewards, reference scores and offline advantages can come from independent workers. Differentiable terms stay in the trainer's autograd graph. Publishing a loss scalar alone cannot transport that graph to another process.
 - **State** manages storage lifetime and recovery. The `holder` initializes the layout and holds registered GPU memory. The `checkpoint` process archives complete publications. In a cluster, a coordinator commits one snapshot across all pods.
 
 ## Training methods
 
-The first ten rows link to runnable examples. Each supports [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
+The first thirteen rows link to runnable examples. Each supports [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
 
 | Method | Training | Input | Loss | State |
 |---|---|---|---|---|
@@ -27,6 +27,9 @@ The first ten rows link to runnable examples. Each supports [multinode training]
 | [8 · Synthetic data](../tutorial/8-synthetic-data/) | Update classifier | Generated or augmented images | Cross-entropy | Noise scale, seed and batch |
 | [9 · Agent with tools](../tutorial/9-agent-tool-rl/) | Update policy without conditioning on observations | Simulated tool observations | Discounted action rewards | Ring holds observations. External calls would need a durable log |
 | [10 · Host state](../tutorial/10-host/) | CPU network or distributed MLP | Generated features or wine data | Mean squared error | Host slots. CPU mode also saves RNG, activations and optional traces |
+| [11 · FSDP2](../tutorial/11-fsdp/) | Update local rows of a decoder | Disjoint windows of *Alice* | Next-byte cross-entropy | Every rank saves its own shard |
+| [12 · FSDP2 with recomputation](../tutorial/12-fsdp-recompute/) | Recompute blocks in backward | Longer windows of *Pride and Prejudice* | Next-byte cross-entropy | BF16 block weights and gradients, FP32 moments |
+| [13 · FSDP2 with offload](../tutorial/13-fsdp-offload/) | Compute on GPU and update on CPU | Windows of *Frankenstein* | Next-byte cross-entropy | Validate all local shards and commit across pods, including the [100B run](fsdp.md) |
 | Language model pretraining | Update language model | Tokenized and packed shards | Next-token cross-entropy | Shard cursor, partial sequences and LR schedule |
 | Instruction tuning or multimodal SFT | Update model or projector | Conversations, media, masks | Target tokens only | Templates, tokenizer, encoders and cursor |
 | LoRA or QLoRA | Update adapters only | Supervision or preference pairs | SFT, DPO or another objective | Base version, quantization, adapters and optimizer |

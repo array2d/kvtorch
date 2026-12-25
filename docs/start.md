@@ -35,6 +35,7 @@ The first read prints `published 3` and the first AdamW moment of layer 0's weig
 
 ## Test more roles
 
+- `make test-shards` checks the [FSDP2](fsdp.md) archive layout, byte estimates and BF16 update rules on CPU. Tutorials 11–13 use BF16-capable GPUs and NCCL for training.
 - `make test-multinode` simulates two pods over loopback with CPU/Gloo. It tests configuration, interrupted saves and recovery from a common checkpoint.
 - Install `torchvision==0.22.1` for PyTorch 2.7.1 and run `make test-frozen test-roles` to exercise frozen weights and isolated role repositories.
 - Try the [DPO scorer swap](scorer.md) or the [two-pod deployment](multinode.md).
