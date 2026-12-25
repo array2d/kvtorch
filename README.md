@@ -69,6 +69,6 @@ To adopt this pattern, choose one boundary in your training loop. Agree on the k
 
 The [15 tutorials](docs/roles.md) cover DDP, preference learning, distillation, agent rollouts and FSDP2. Each role directory can run from its own checkout. The [CPU regression suite](docs/start.md#test-more-roles) checks real inputs, role isolation, shard recovery and interrupted checkpoints.
 
-In a [16-GPU benchmark](docs/benchmark.md), moving input preparation and checkpoint validation into separate processes changed median steady-state MFU from 76.45% to 76.36%. Both versions compiled the same decoder and loss. Inputs were staged before timing. Repeated runs showed small numerical differences.
+In a [16-GPU benchmark](docs/benchmark.md), moving input preparation and checkpoint validation into separate processes changed median steady-state MFU from 76.45% to 76.36%. Both versions compiled the same decoder and loss. Inputs were staged before timing. Repeated runs showed small numerical differences. [Choose a layout for development, scaling and operations](docs/integrated-vs-split.md).
 
 In the [100B experiment](docs/fsdp.md#the-100b-run), 16 A800 GPUs across two pods trained a decoder with FSDP2 and CPU offload. Each rank updated and saved its own rows. We verified one optimizer update and a globally committed checkpoint. Sustained throughput, convergence and recovery at that scale remain unverified.

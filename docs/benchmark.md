@@ -13,6 +13,8 @@
 
 The split loader exits before training starts. Both variants stage all tokens on each GPU before timing and block for a final checkpoint. Steady-state MFU therefore measures the common training loop. Use launch time to see the cost of starting roles, preparing data and committing state. This experiment leaves streaming input, asynchronous writes and a baseline without KVSpace for separate measurements.
 
+See [Integrated or split training?](integrated-vs-split.md) for development, debugging, experiment scale, deployment and monitoring decisions.
+
 ## Results
 
 Two pods each ran eight NVIDIA A800-SXM4-80GB GPUs with PyTorch 2.7.0+cu126 and NCCL 2.26.2. The 1,363,716,096-parameter decoder has three blocks, width 6,144 and 48 heads of dimension 128. Each GPU processed 176 sequences of 256 bytes per microbatch. Five microbatches gave 3,604,480 tokens per update. Each job ran three warmup updates, six timed updates and one global save at step nine.
@@ -31,6 +33,10 @@ Two pods each ran eight NVIDIA A800-SXM4-80GB GPUs with PyTorch 2.7.0+cu126 and 
 The observed gap was 0.096 percentage points of MFU. We ran integrated, split, split, integrated, with shared compiler caches across trials on each pod. Some CPU checks of earlier snapshots overlapped later jobs. Cache reuse, disk activity and only two trials per variant limit conclusions about startup and checkpoint times. The [raw observations](https://github.com/array2d/kvtorch/blob/main/benchmarks/a800.bench) include all four loss traces.
 
 **Numerical reproducibility.** Across the four runs the largest spread in global mean loss at any update was 0.000020981. Even rerunning the same variant changed the result. The two pods agreed within each run, but separate runs produced different state digests. The first pair differed by at most 0.0045% in per-parameter relative L2 norm. We verified the split inputs against the source bytes. The source of the numerical variation remains unresolved. The default comparison correctly rejects these runs. The command below explicitly uses a post-hoc absolute tolerance of 0.0001 for reporting throughput.
+
+### A second comparison at batch 128
+
+Changing only `batch` to 128 in both configuration files reduced peak allocation to 47.39 GiB per GPU. In [one additional pair](https://github.com/array2d/kvtorch/blob/main/benchmarks/a800-b128.bench), integrated training reached 75.92% MFU and split training reached 75.91%. All nine global losses matched exactly. The four pod snapshots shared a single digest across 136 training fields. This single observation does not guarantee determinism. Each update processed 2,621,440 tokens, so keep this pair separate from the batch 176 results.
 
 ## Tuning the workload
 
@@ -67,6 +73,7 @@ Use the dense BF16 peak per GPU, 312 TFLOP/s here. The estimate omits embedding 
 
 ```sh
 python3 tests/compare_benchmark.py 14-integrated-01-0.log 15-split-01-0.log
+python3 tests/compare_benchmark.py benchmarks/a800-b128.bench
 python3 tests/compare_benchmark.py --loss-atol 0.0001 benchmarks/a800.bench
 make test-benchmark
 ```

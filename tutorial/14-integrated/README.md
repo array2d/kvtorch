@@ -4,6 +4,8 @@ Each DDP trainer verifies the book and builds its own input windows. Local rank 
 
 The decoder learns to predict the next byte of [Pride and Prejudice](https://www.gutenberg.org/ebooks/1342). PyTorch compiles the decoder and cross-entropy with Inductor. Only the trainers use NCCL. See the [paired benchmark](../../docs/benchmark.md) for timings, the MFU formula and comparison checks.
 
+[Compare the two layouts](../../docs/integrated-vs-split.md) for debugging, experiment scale and operations.
+
 ## Run on two pods
 
 Follow [machine setup](../../docs/multinode.md#prepare-each-machine) in every terminal. Use eight BF16 GPUs per pod, a CUDA toolchain for Inductor and at least 32 GiB of free local disk per snapshot. Set `host` to pod 0's reachable address and choose a fresh job name for each repetition. Run the download once per pod.

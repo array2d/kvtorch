@@ -63,3 +63,8 @@ for key, value in (("targets", [1, cfg["steps"]]), ("graphs_max", 0), ("mfu", 1)
     else:
         raise AssertionError(f"accepted mismatched {key}")
 print("PASS benchmark observations and mismatch rejection")
+
+exact = list(records(ROOT / "benchmarks/a800-b128.bench"))
+assert exact[0]["config"] == dict(cfg, batch=128)
+assert compare(exact)["distinct_state_digests"] == 1
+print("PASS batch 128 exact loss and training digest comparison")
