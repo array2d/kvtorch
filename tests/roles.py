@@ -17,6 +17,8 @@ def check_imports(role, *, core=False):
     libraries = {"kvtorch", "kvspace", "deepx_heap_cuda", "torch"}
     if not core:
         libraries.update({"numpy", "torchvision"})
+        if role.parent.name in ("16-video-python", "17-video-cpp"):
+            libraries.add("av")
     allowed = sys.stdlib_module_names | local | libraries
     for file in role.rglob("*.py"):
         for node in ast.walk(ast.parse(file.read_text())):

@@ -1,0 +1,92 @@
+# Video restoration with a shared CUDA ring
+
+One decoder process per pod runs a C++ thread per local GPU. Each thread writes an eight-frame clip and a reference plane into a two-slot GPU ring. A trainer maps the registered allocation once, borrows a slot by index and passes that view to the compiled model. No decoded batch crosses host memory. The trainer acknowledges the slot after a CUDA event confirms that the stream has finished using it.
+
+The model learns to remove compression artifacts added by a second encode. The target is the fifth frame of an eight-frame clip before H.264 compression. Both inputs and targets use luma only. [See the dataset, measurements and correctness checks](../../docs/video.md).
+
+## Prepare each pod
+
+Follow [machine setup](../../docs/multinode.md#prepare-each-machine). Use Linux with eight NVIDIA GPUs per pod, NVDEC, NVML, CUDA, PyTorch 2.7 and PyAV 17.0.1. The container needs driver capabilities for compute, utility and video. Use the same GPU order for every local role. Set these variables in each terminal, replacing `host` with pod 0's address.
+
+```sh
+t=tutorial/17-video-cpp
+host=10.0.0.10
+job=17-video-cpp-01
+root=/ephstorage/kvtorch-data/runs/$job
+export KVTORCH_DATA=/ephstorage/kvtorch-data/video-datasets
+```
+
+Build the decoder on each machine with a C++17 compiler, CUDA headers and runtime, and FFmpeg 8 development packages discoverable through `pkg-config`. The [comparison](../../docs/video.md#build-against-the-pyav-wheel) describes how to link the exact libraries used by PyAV instead.
+
+```sh
+bash "$t/decoder/build.sh"
+```
+
+Install the encoder dependencies and prepare the immutable cache once per pod. The command downloads six public-domain [Xiph sequences](https://media.xiph.org/video/derf/), verifies their hashes, decodes VP9 and encodes H.264. If `$KVTORCH_DATA/xiph-v1` already exists from a matching preparation, reuse it or select a new root. Each deployment includes its own preparation code.
+
+```sh
+python3 -m pip install av==17.0.1 numpy
+python3 "$t/encoder"
+```
+
+## Train on two pods
+
+Start the coordinator on pod 0 with a fresh job directory.
+
+```sh
+python3 "$t/coordinator" "$root/control" --host "$host" --job "$job" --pods 2 --config "$t/config.json" --store-timeout 900
+```
+
+In separate terminals launch both pods. Use `pod=1` on the second machine.
+
+```sh
+pod=0
+python3 "$t/launch" "$root/pod-$pod" --roles "$t" --host "$host" --pod "$pod" --ddp "$host:29511" --job "$job"
+```
+
+Look for a global commit at step 1024, the `VIDEO` record on pod 0 and a successful exit on both pods. Each model replica trains on four clips per step. The final evaluation uses distinct clips from a held-out video. The constraint `world × batch ≤ 75` keeps validation IDs unique.
+
+## KVSpace keys
+
+Braces indicate alternatives and repeated entries. Each pod has a local cache, an attempt directory and an archive.
+
+```text
+xiph-v1
+  /metadata/{sha256,codec,crf}
+  /metadata/sources/{FourPeople,Johnny,KristenAndSara,vidyo1,vidyo3,vidyo4}
+  /video/
+    packets    uint8 [encoded bytes]
+    offsets    int64 [3601]
+    target     uint8 [450, 180, 320]
+
+run
+  /configuration/{dataset,backend,decoder,workers_per_pod,batch,steps,warmup,width,lr,seed,accumulation}
+  /job/{job,pod,pods,session}
+  /job/restore/{snapshot,step}
+  /control/{ready,requested,saved,committed}
+  /pod/@uint32:{pod}/ip
+  /pod/@uint32:{pod}/rank/@uint32:{global_rank}/{local,sample,loss,published}
+
+run/input
+  /input/source/sha256
+  /input/rank/@uint32:{global_rank}/
+    ids          int64 [remaining steps + 1, batch]
+    frames       CUDA handle → uint8 [2, batch, 9, 180, 320]
+    published    uint64 written by the decoder
+    consumed     uint64 written by the trainer
+
+archive/{snapshot}
+  /source/sha256
+  /checkpoint/{job,pod,pods,snapshot,step}
+  /checkpoint/config/{configuration fields}
+  /training/published
+  /training/slot/@uint8:{step % 2}/
+    {step,consumed,accumulated}
+    learning_rate/@uint32:0
+    {parameter,gradient,gradient_present}/{path}
+    optimizer/{path}/{step,exp_avg,exp_avg_sq}
+
+{path}
+  {entry,exit}/{weight,bias}
+  blocks/@uint32:{0,1,2}/@uint32:{0,2}/{weight,bias}
+```

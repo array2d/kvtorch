@@ -13,7 +13,7 @@ These roles describe responsibilities. One process can serve several roles, and 
 
 ## Training methods
 
-The first fifteen rows link to runnable examples. Each supports [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
+The first seventeen rows link to runnable examples. Each supports [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
 
 | Method | Training | Input | Loss | State |
 |---|---|---|---|---|
@@ -32,6 +32,8 @@ The first fifteen rows link to runnable examples. Each supports [multinode train
 | [13 · FSDP2 with offload](../tutorial/13-fsdp-offload/) | Compute on GPU and update on CPU | Windows of *Frankenstein* | Next-byte cross-entropy | Validate all local shards and commit across pods, including the [100B run](fsdp.md) |
 | [14 · Integrated benchmark](../tutorial/14-integrated/) | Compiled DDP decoder | Trainers build windows of *Pride and Prejudice* | Compiled next-byte cross-entropy | Local rank zero writes and accepts a replica |
 | [15 · Split benchmark](../tutorial/15-split/) | Same compiled DDP decoder | One loader publishes typed windows per pod | Same compiled loss | A separate process validates and accepts the replica |
+| [16 · Video in Python](../tutorial/16-video-python/) | Compiled residual CNN with DDP | PyAV and NVDEC inside the trainer, optional prefetch | Luma reconstruction MSE | Rebuild the sample schedule from step and source digest |
+| [17 · Video in C++](../tutorial/17-video-cpp/) | Same CNN consuming mapped slots | Independent C++ NVDEC threads | Same luma objective | GPU ring ownership, CUDA completion and global snapshots |
 | Language model pretraining | Update language model | Tokenized and packed shards | Next-token cross-entropy | Shard cursor, partial sequences and LR schedule |
 | Instruction tuning or multimodal SFT | Update model or projector | Conversations, media, masks | Target tokens only | Templates, tokenizer, encoders and cursor |
 | LoRA or QLoRA | Update adapters only | Supervision or preference pairs | SFT, DPO or another objective | Base version, quantization, adapters and optimizer |

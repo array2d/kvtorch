@@ -2,7 +2,7 @@
 
 **kvtorch gives PyTorch training state an address so components can evolve independently.** A reader can open one AdamW tensor without importing the model. A team can replace a live DPO scorer with a cache without changing the trainer.
 
-[When to use kvtorch](docs/adoption.md) · [CPU quickstart](docs/start.md) · [15 tutorials by training method](docs/roles.md#training-methods) · [Memory model](docs/state.md) · [Multi-node training](docs/multinode.md) · [16-GPU benchmark](docs/benchmark.md) · [100B experiment](docs/fsdp.md#the-100b-run)
+[When to use kvtorch](docs/adoption.md) · [CPU quickstart](docs/start.md) · [17 tutorials by training method](docs/roles.md#training-methods) · [Memory model](docs/state.md) · [Multi-node training](docs/multinode.md) · [16-GPU benchmark](docs/benchmark.md) · [Video decoding](docs/video.md) · [100B experiment](docs/fsdp.md#the-100b-run)
 
 ## Why give training state an address?
 
@@ -67,8 +67,10 @@ To adopt this pattern, choose one boundary in your training loop. Agree on the k
 
 ## What we have tested
 
-The [15 tutorials](docs/roles.md) cover DDP, preference learning, distillation, agent rollouts and FSDP2. Each role directory can run from its own checkout. The [CPU regression suite](docs/start.md#test-more-roles) checks real inputs, role isolation, shard recovery and interrupted checkpoints.
+The [17 tutorials](docs/roles.md) cover DDP, preference learning, distillation, agent rollouts and FSDP2. Each role directory can run from its own checkout. The [CPU regression suite](docs/start.md#test-more-roles) checks real inputs, role isolation, shard recovery and interrupted checkpoints.
 
 In a [16-GPU benchmark](docs/benchmark.md), moving input preparation and checkpoint validation into separate processes changed median steady-state MFU from 76.45% to 76.36%. Both versions compiled the same decoder and loss. Inputs were staged before timing. Repeated runs showed small numerical differences. [Choose a layout for development, scaling and operations](docs/integrated-vs-split.md).
+
+In [video restoration](docs/video.md), a C++ decoder filled a shared GPU ring. PyTorch trained directly on the mapped slots at 6,013 clips/s across 16 A800s. Python prefetch reached 5,772 clips/s and finished the short job faster.
 
 In the [100B experiment](docs/fsdp.md#the-100b-run), 16 A800 GPUs across two pods trained a decoder with FSDP2 and CPU offload. Each rank updated and saved its own rows. We verified one optimizer update and a globally committed checkpoint. Sustained throughput, convergence and recovery at that scale remain unverified.
