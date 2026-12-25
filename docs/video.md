@@ -2,6 +2,8 @@
 
 Can an independently deployed decoder feed PyTorch directly from GPU memory? [Tutorial 16](../tutorial/16-video-python/) runs Python and PyAV inside each trainer. [Tutorial 17](../tutorial/17-video-cpp/) moves decoding into one process per pod. Its C++ threads write GPU batches where the trainers can use them in place. Both use FFmpeg H.264 decoding with NVDEC, the same compiled model and the same checkpoint protocol.
 
+**Scope of the comparison.** All three variants use kvtorch and KVSpace. The Python baseline decodes synchronously or prefetches one batch on one background thread per rank. Neither variant uses multiprocess `torch.utils.data.DataLoader`. These results cannot establish a speedup over a native PyTorch job with multiple loader workers.
+
 ## High-load training
 
 The default `config.json` in both tutorials uses **16 clips per GPU, 512 channels and 256 clips per update**. Every rank calls `torch.compile(model, backend="inductor", fullgraph=True, dynamic=False)`. The run fails if any trainer records a graph count other than one. The compiled region includes normalization and the residual CNN. The loss, NCCL communication, CUDA ring protocol and optimizer remain outside the model graph.
@@ -16,7 +18,7 @@ The default `config.json` in both tutorials uses **16 clips per GPU, 512 channel
 | Peak PyTorch allocation per GPU | 9.10 GiB | 9.10 GiB | 9.06 GiB |
 | Launch to exit | 35.64 s | 35.24 s | 36.44 s |
 
-The C++ ring sustained **6.3% more clips/s than synchronous Python** and **4.3% more than Python prefetch**. MFU rose by 3.61 and 2.51 percentage points respectively. All three implementations kept GPUs busy over 98% of the time. The ring almost eliminated the trainer's wait for input, but most of the step was spent computing. Its longer setup outweighed the loop savings in these short jobs. The throughput advantage over synchronous Python narrowed as the workload shifted toward convolution.
+The C++ ring sustained **6.3% more clips/s than synchronous Python** and **4.3% more than Python prefetch**. MFU rose by 3.61 and 2.51 percentage points respectively. All three implementations kept GPUs busy over 98% of the time. The 1.9 ms measures cumulative input acquisition on the slowest rank across all 48 steps. Decoding can overlap training. The ring almost eliminated the trainer's wait for input, but most of the step was spent computing. Its longer setup outweighed the loop savings in these short jobs. The throughput advantage over synchronous Python narrowed as the workload shifted toward convolution.
 
 All nine trials produced identical sample schedules, loss traces and final state digests. All 18 reopened pod archives matched that same digest over 100 training fields. Held-out PSNR rose from 28.48 to 28.81 dB.
 
@@ -63,6 +65,14 @@ The following timing details apply to the original `config-light.json` runs with
 - NVML reports GPU and decoder activity on different engines. We sampled each physical device every 32 timed steps and averaged 31 samples per GPU. These percentages cannot be added. GPU activity includes all contexts on the device. PyTorch's allocator excludes external decoder and registered ring allocations.
 
 The split variant changes process isolation, language and memory management together. The prefetch control helps estimate the effect of overlap. All variants use KVSpace. This experiment cannot isolate KVSpace's contribution or establish a speedup over native PyTorch without KVSpace.
+
+## What a native DataLoader comparison would require
+
+The missing baseline would run one Python DDP trainer per GPU with multiple persistent `DataLoader` worker processes per trainer. Use PyTorch alone for scheduling, checkpoints and state, with the same encoded packet bytes, offsets and labels in ordinary memory-mapped files. Verify that neither kvtorch nor KVSpace is loaded.
+
+- Tune and report worker counts, FFmpeg threads, prefetch depth and CPU budgets. Measure CPU decode with pinned buffers and asynchronous H2D separately from an NVDEC worker configuration. CUDA workers need a safe process start method and explicit buffer lifetime management.
+- Keep the sample order, model, compiler, precision, optimizer, validation set and checkpoint schedule fixed. Check the actual frames and final state. Report throughput, full job time, tail latency, aggregate CPU and memory use and total device memory across processes.
+- A result from those runs would compare complete systems. To attribute a gain specifically to KVSpace, keep the C++ decoder, packing, synchronization and ring layout fixed and replace only the sharing mechanism with native CUDA IPC and host shared memory.
 
 ## Source and objective
 
