@@ -58,6 +58,10 @@ def decode(cache, ids, cfg, local):
                 refs.append(frame)
                 dst[channel].copy_(torch.from_dlpack(plane.__dlpack__()).view(180, 320))
             dst[8].copy_(targets[clip])
+            # Bound the number of live NVDEC surfaces for large batches.
+            if len(refs) == 32:
+                torch.cuda.current_stream().synchronize()
+                refs.clear()
         torch.cuda.current_stream().synchronize()
         yield borrow(buffer)
     if next(decoded, None) is not None:

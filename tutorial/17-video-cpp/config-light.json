@@ -1,0 +1,13 @@
+{
+  "dataset": "xiph-v1",
+  "backend": "nccl",
+  "decoder": "h264",
+  "workers_per_pod": 8,
+  "batch": 4,
+  "steps": 1024,
+  "warmup": 32,
+  "width": 64,
+  "lr": 0.0003,
+  "seed": 117,
+  "accumulation": 1
+}

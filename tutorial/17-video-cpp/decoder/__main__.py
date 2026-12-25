@@ -28,7 +28,15 @@ def run_decoder(run, stack):
     workers, batch = cfg["workers_per_pod"], cfg["batch"]
     rows = cfg["steps"] - job["restore"]["step"] + 1
     world = workers * job["pods"]
-    if world * batch > 75 or rows < 1 or batch < 1 or cfg["decoder"] != "h264":
+    valid = cfg.get("eval_batch", batch)
+    if (
+        world * batch > 375
+        or not 0 < valid <= batch
+        or world * valid > 75
+        or rows < 1
+        or batch < 1
+        or cfg["decoder"] != "h264"
+    ):
         raise ValueError("invalid video schedule")
     roots = [f"/input/rank/@uint32:{job['pod'] * workers + i}/" for i in range(workers)]
     devices = []
@@ -53,7 +61,8 @@ def run_decoder(run, stack):
             offset = (workers * job["pod"] + i) * batch + torch.arange(batch)
             steps = torch.arange(job["restore"]["step"], cfg["steps"])[:, None]
             ids = (cfg["seed"] + steps * world * batch + offset) * 73 % 375
-            write_tensor(space, root + "ids", torch.cat([ids, (375 + offset)[None]]))
+            evaluation = 375 + (workers * job["pod"] + i) * valid + torch.arange(batch) % valid
+            write_tensor(space, root + "ids", torch.cat([ids, evaluation[None]]))
             # Unwind each exchange and mapping in the same CUDA context that created it.
             stack.enter_context(torch.cuda.device(i))
             labels = targets.cuda()

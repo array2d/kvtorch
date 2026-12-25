@@ -44,7 +44,9 @@ pod=0
 python3 "$t/launch" "$root/pod-$pod" --roles "$t" --host "$host" --pod "$pod" --ddp "$host:29511" --job "$job"
 ```
 
-Look for a global commit at step 1024, the `VIDEO` record on pod 0 and a successful exit on both pods. Each model replica trains on four clips per step. The final evaluation uses distinct clips from a held-out video. The constraint `world × batch ≤ 75` keeps validation IDs unique.
+The default high-load run uses `torch.compile` with Inductor, 512 channels and 16 clips per GPU. Look for a global commit at step 56, one graph per rank, the `VIDEO` record on pod 0 and a successful exit on both pods. To reproduce the earlier 64-channel trial, use `--config "$t/config-light.json"` with a fresh job. It runs 1,024 steps at four clips per GPU.
+
+Keep `world × batch ≤ 375` to avoid duplicate training clips within an update. For validation, `eval_batch` defaults to `batch` and must satisfy `eval_batch ≤ batch` and `world × eval_batch ≤ 75`. The high-load profile scores four held-out clips per GPU. Padding in the last slot is excluded from PSNR. Set `peak_tflops` to the dense BF16 peak per device for MFU on other hardware.
 
 ## KVSpace keys
 
@@ -61,6 +63,7 @@ xiph-v1
 
 run
   /configuration/{dataset,backend,decoder,workers_per_pod,batch,steps,warmup,width,lr,seed,accumulation}
+  /configuration/{eval_batch,peak_tflops,autotune}    high-load profile
   /job/{job,pod,pods,session}
   /job/restore/{snapshot,step}
   /control/{ready,requested,saved,committed}

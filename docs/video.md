@@ -2,7 +2,44 @@
 
 Can an independently deployed decoder feed PyTorch directly from GPU memory? [Tutorial 16](../tutorial/16-video-python/) runs Python and PyAV inside each trainer. [Tutorial 17](../tutorial/17-video-cpp/) moves decoding into one process per pod. Its C++ threads write GPU batches where the trainers can use them in place. Both use FFmpeg H.264 decoding with NVDEC, the same compiled model and the same checkpoint protocol.
 
-## Measurements
+## High-load training
+
+The default `config.json` in both tutorials uses **16 clips per GPU, 512 channels and 256 clips per update**. Every rank calls `torch.compile(model, backend="inductor", fullgraph=True, dynamic=False)`. The run fails if any trainer records a graph count other than one. The compiled region includes normalization and the residual CNN. The loss, NCCL communication, CUDA ring protocol and optimizer remain outside the model graph.
+
+| Median of three runs | Python synchronous | Python prefetch | C++ GPU ring |
+| --- | ---: | ---: | ---: |
+| Training MFU | 57.65% | 58.76% | 61.27% |
+| Global clips/s | 587.1 | 598.4 | 623.9 |
+| Timed loop | 20.93 s | 20.54 s | 19.70 s |
+| Input acquisition | 1787.9 ms | 1265.6 ms | 1.9 ms |
+| GPU activity | 98.22% | 98.35% | 99.48% |
+| Peak PyTorch allocation per GPU | 9.10 GiB | 9.10 GiB | 9.06 GiB |
+| Launch to exit | 35.64 s | 35.24 s | 36.44 s |
+
+The C++ ring sustained **6.3% more clips/s than synchronous Python** and **4.3% more than Python prefetch**. MFU rose by 3.61 and 2.51 percentage points respectively. All three implementations kept GPUs busy over 98% of the time. The ring almost eliminated the trainer's wait for input, but most of the step was spent computing. Its longer setup outweighed the loop savings in these short jobs. The throughput advantage over synchronous Python narrowed as the workload shifted toward convolution.
+
+All nine trials produced identical sample schedules, loss traces and final state digests. All 18 reopened pod archives matched that same digest over 100 training fields. Held-out PSNR rose from 28.48 to 28.81 dB.
+
+Each trial used the same two eight-GPU A800 pods and BF16 autocast. We rotated C++ → synchronous → prefetch, synchronous → prefetch → C++, then prefetch → C++ → synchronous. Eight warmup updates preceded 48 timed updates (12,288 clips) and one global commit at step 56. We sampled NVML once per measured step. The [nine high-load runs](https://github.com/array2d/kvtorch/blob/main/benchmarks/video-high-a800.json) include the model FLOPs, graph count, validation results and digests. Run `make test-video` to verify both profiles.
+
+### How MFU is estimated
+
+Count dense padded convolution products and treat a multiply-add as two FLOPs. Every convolution computes a forward pass and weight gradient. All but the input convolution also compute an input gradient. The model has an 8-channel input, six hidden 3 × 3 convolutions and one output channel. For hidden width `d` this gives
+
+```text
+FLOPs/clip = 2 × 180 × 320 × 9 × [2 × 8d + 3 × (6d² + d)]
+MFU        = FLOPs/clip × clips/s ÷ (16 × 312 × 10¹²)
+```
+
+At width 512 this is 4,902,322,176,000 FLOPs per clip. The estimate excludes bias, activation, residual, loss and optimizer operations from the numerator. All of those operations, input waits and gradient synchronization count toward elapsed time. Use the dense BF16 peak for `peak_tflops`. GPU busy time measures activity, including kernels unrelated to the model. NVDEC has a separate activity counter.
+
+### Tuning and limits
+
+With batch 16 and the C++ ring, width trials at 128, 256, 384 and 512 reached 26.90%, 52.61%, 57.43% and 61.27% MFU respectively. The widest model delivered the highest MFU in this sweep. Increasing width changes work per clip and reduces clips/s. A separate cuDNN autotuning trial at width 256 gave 52.50% versus 52.61% without it, so we kept autotuning off. The sweep used different step counts and does not compare learning quality.
+
+Training windows and hardware match across implementations within each profile. The profiles differ in width, learning rate, number of updates and batch size. Compare implementations within one profile. We hold validation fixed at 64 distinct clips in both profiles. In the high-load run the producer pads the evaluation slot to its normal size and the trainer scores only the first four entries per rank using a view.
+
+## Light-load training
 
 **The C++ ring sustained 6,013 clips/s. Python prefetch finished the short job fastest.** Choose based on whether sustained throughput, independent deployment or time to finish a short run matters most.
 
@@ -19,7 +56,7 @@ The C++ ring delivered 43.1% more training clips/s than synchronous Python and 4
 
 Held-out PSNR improved from **28.48 dB to 29.21 dB**. All nine jobs had identical sample ID, loss trace and final training state digests. We reopened both pods' final archives for every trial. All 18 snapshots matched the same digest across 100 training fields. The separate ring audit passed on 380 clips, including all 375 training clips.
 
-These are end-to-end training loop measurements with online decode. Each job ran 1,024 AdamW updates on two pods of eight A800-SXM4-80GB GPUs with PyTorch 2.7.0+cu126. Each rank trained on four eight-frame clips per step. We warmed up for 32 updates, then timed 992 updates, including input waits, forward, backward, NCCL, optimizer and slot release. We rotated the order of the three variants across three rounds. The [nine run records](https://github.com/array2d/kvtorch/blob/main/benchmarks/video-a800.json) include hashes and timing. Run `make test-video` to check them.
+The following timing details apply to the original `config-light.json` runs with online decode. Each job ran 1,024 AdamW updates on two pods of eight A800-SXM4-80GB GPUs with PyTorch 2.7.0+cu126. Each rank trained on four eight-frame clips per step. We warmed up for 32 updates, then timed 992 updates, including input waits, forward, backward, NCCL, optimizer and slot release. We rotated the order of the three variants across three rounds. The [nine run records](https://github.com/array2d/kvtorch/blob/main/benchmarks/video-a800.json) include hashes and timing. Run `make test-video` to check them.
 
 - `clips_s` divides 63,488 measured clips by the slowest rank's elapsed training time. `fetch_s` is the maximum cumulative time spent acquiring input on any rank. It includes synchronous decoding in the first variant and waiting for a producer in the other two. These timers can peak on different ranks.
 - `launch_s` measures the slower pod from launcher entry until all roles exit, including setup, warmup, the final global checkpoint and evaluation. Download and offline encoding happen once before the trials. Trial runs reused compiler caches.
@@ -48,7 +85,7 @@ training rank                  map once → slot[n % 2] → compiled model → C
                  └────────────────── return slot after event ────────────┘
 ```
 
-For each global rank the decoder owns a CUDA allocation registered through deepx-heap-cuda. KVSpace holds its device handle, dtype and shape. The trainer opens a read-only mapping and checks that its PyTorch storage starts at the mapped address. Each slot is a `uint8[4,9,180,320]` view. Eight planes are decoded inputs and the ninth is the reference. The two slots occupy 4,147,200 bytes per rank.
+For each global rank the decoder owns a CUDA allocation registered through deepx-heap-cuda. KVSpace holds its device handle, dtype and shape. The trainer opens a read-only mapping and checks that its PyTorch storage starts at the mapped address. Each slot is a `uint8[batch,9,180,320]` view. Eight planes are decoded inputs and the ninth is the reference. The two slots occupy 16,588,800 bytes per rank at batch 16 and 4,147,200 bytes at batch 4.
 
 1. For zero-based batch `n`, the producer waits until `n < consumed + 2`. It packs the pitched decoder surfaces and reference into slot `n % 2`, synchronizes its CUDA work and publishes `n + 1` with release ordering.
 2. The trainer waits for `published > n` with acquire ordering and passes the slot view to the model. Normalization is part of model computation. No batch clone, host staging or trainer-side transfer is required.
@@ -70,7 +107,7 @@ export FFMPEG_HEADERS="$work/FFmpeg-n8.0"
 bash tutorial/17-video-cpp/decoder/build.sh
 ```
 
-Follow [16](../tutorial/16-video-python/) and [17](../tutorial/17-video-cpp/) to prepare the data and start a fresh job for each variant. For the third trial, add `"python_prefetch": true` to a copy of 16's configuration and pass it to the coordinator. The C++ role has no PyAV runtime import. It links FFmpeg directly and uses Python to establish the mappings before entering the native thread pool.
+Follow [16](../tutorial/16-video-python/) and [17](../tutorial/17-video-cpp/) to prepare the data and start a fresh job for each variant. Use `config.json` for the high-load comparison and `config-light.json` for the earlier input-heavy workload. For the prefetch variant, add `"python_prefetch": true` to a copy of 16's configuration and pass it to the coordinator. The C++ role has no PyAV runtime import. It links FFmpeg directly and uses Python to establish the mappings before entering the native thread pool.
 
 ## Verify the handoff
 

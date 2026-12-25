@@ -90,10 +90,14 @@ def train(run, archive, local, rank, world):
     pod = job["pod"]
     start = job["restore"]["step"]
     total, batch, warmup = cfg["steps"], cfg["batch"], cfg["warmup"]
+    valid = cfg.get("eval_batch", batch)
     if (
         world != cfg["workers_per_pod"] * job["pods"]
         or rank != pod * cfg["workers_per_pod"] + local
-        or not 0 < world * batch <= 75
+        or not 0 < world * batch <= 375
+        or not 0 < valid <= batch
+        or world * valid > 75
+        or cfg.get("peak_tflops", 312) <= 0
         or not 0 < warmup < total
         or cfg["accumulation"] != 1
         or cfg["decoder"] != "h264"
@@ -101,7 +105,9 @@ def train(run, archive, local, rank, world):
         raise ValueError("invalid video schedule")
     offset = rank * batch + torch.arange(batch)
     ids = (cfg["seed"] + torch.arange(start, total)[:, None] * world * batch + offset) * 73 % 375
-    ids = torch.cat([ids, (375 + offset)[None]])
+    # Keep a fixed slot shape. Only the first valid examples contribute to PSNR.
+    evaluation = 375 + rank * valid + torch.arange(batch) % valid
+    ids = torch.cat([ids, evaluation[None]])
     digest, cache = load_cache(run, cfg)
     copies = [None] * world
     dist.all_gather_object(copies, digest)
@@ -110,6 +116,7 @@ def train(run, archive, local, rank, world):
     source = batches(run, cache, ids, cfg, rank, local)
     torch.manual_seed(cfg["seed"])
     torch.use_deterministic_algorithms(True)
+    torch.backends.cudnn.benchmark = cfg.get("autotune", False)
     model = Restore(cfg["width"]).to("cuda", memory_format=torch.channels_last)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], fused=True)
     scaler = torch.amp.GradScaler("cuda", enabled=False)
@@ -127,7 +134,9 @@ def train(run, archive, local, rank, world):
         restore_adamw(model, opt, scaler, state)
     torch._dynamo.config.optimize_ddp = False
     ddp = DistributedDataParallel(
-        torch.compile(model, fullgraph=True, dynamic=False), device_ids=[local], broadcast_buffers=False
+        torch.compile(model, backend="inductor", fullgraph=True, dynamic=False),
+        device_ids=[local],
+        broadcast_buffers=False,
     )
     if local == 0:
         archive.mkdir(parents=True, exist_ok=True)
@@ -160,7 +169,7 @@ def train(run, archive, local, rank, world):
             with next(source) as slot:
                 if n >= first:
                     waiting += time.perf_counter() - tick
-                    if (n - first) % 32 == 0:
+                    if (n - first) % max(1, (total - warmup) // 31) == 0:
                         samples.append(monitor.sample())
                 opt.zero_grad(set_to_none=True)
                 with torch.autocast("cuda", dtype=torch.bfloat16):
@@ -200,6 +209,7 @@ def train(run, archive, local, rank, world):
         step = target
     with torch.no_grad():
         with next(source) as slot:
+            slot = slot[:valid]
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 pred = model(slot).clamp(0, 1)
             y = slot[:, 8:9].float() / 255
@@ -232,10 +242,18 @@ def train(run, archive, local, rank, world):
     if len(set(hashes)) != 1:
         raise ValueError("rank state mismatch")
     graphs = torch._dynamo.utils.counters["stats"]["unique_graphs"]
-    if not graphs:
-        raise RuntimeError("no compiled graphs")
+    if graphs != 1:
+        raise RuntimeError("expected one compiled graph per rank")
     if rank == 0:
+        # Each convolution contributes forward and weight gradient. Only the first
+        # has no input gradient. Count the nominal dense 3x3 padded footprint.
+        d = cfg["width"]
+        flops = 2 * 180 * 320 * 9 * (2 * 8 * d + 3 * (6 * d * d + d))
+        rate = world * batch * measured / seconds if measured else None
         result = dict(
+            model_flops_per_clip=flops,
+            mfu=rate * flops / (world * cfg.get("peak_tflops", 312) * 1e12) if measured else None,
+            validation_clips=world * valid,
             variant="prefetch" if cfg.get("python_prefetch") else VARIANT,
             state_sha256=hashes[0],
             gpu_busy_pct=gpu,
@@ -245,11 +263,12 @@ def train(run, archive, local, rank, world):
             config=cfg,
             start=start,
             measured=measured,
+            compile_backend="inductor",
             graphs=graphs,
             cache=digest,
             sample_ids_sha256=hashlib.sha256("".join(copies).encode()).hexdigest(),
             train_s=seconds,
-            clips_s=world * batch * measured / seconds if measured else None,
+            clips_s=rate,
             fetch_s=fetch_s,
             checkpoint_s=save_s,
             peak_mib=peak / 2**20,

@@ -28,7 +28,7 @@ B = ROOT / "17-video-cpp"
 def audit(run):
     py, cpp = [runpy.run_path(str(p / "training/input_video.py")) for p in (A, B)]
     cfg = json.loads((A / "config.json").read_text())
-    cfg.update(workers_per_pod=1, steps=75, batch=5)
+    cfg.update(workers_per_pod=1, steps=75, batch=5, eval_batch=5)
     with connect(run, create=True) as space:
         write_config(space, "/configuration/", cfg)
         write_config(space, "/job/", dict(pods=1, pod=0, restore=dict(step=0)))
