@@ -25,10 +25,33 @@ STYLE = """
 body { margin:0; background:var(--bg); color:var(--fg);
        font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
 a { color:var(--accent); }
-header { border-bottom:1px solid var(--line); padding:14px 24px; display:flex; gap:24px; align-items:center; }
+header { flex-wrap:wrap; border-bottom:1px solid var(--line); padding:14px 24px; display:flex; gap:24px; align-items:center; }
 header a { text-decoration:none; font-weight:600; }
-nav { color:var(--muted); font-size:14px; display:flex; gap:16px; }
+header nav { color:var(--muted); font-size:14px; display:flex; gap:16px; }
 main { max-width:900px; margin:0 auto; padding:32px 24px 80px; }
+.layout { max-width:1190px; margin:auto; display:grid; grid-template-columns:276px minmax(0,1fr); }
+.layout main { margin:0; min-width:0; overflow-wrap:anywhere; }
+.sidebar { position:sticky; top:0; align-self:start; max-height:100vh; overflow:auto;
+           padding:26px 18px 42px; border-right:1px solid var(--line); font-size:14px; line-height:1.4; }
+.sidebar summary { display:none; cursor:pointer; font-weight:600; }
+.sidebar ul { list-style:none; padding:0; margin:0 0 20px; }
+.sidebar a, .sidebar strong { display:block; padding:6px 10px; border-radius:6px; text-decoration:none; }
+.sidebar a { color:var(--muted); }
+.sidebar strong, .sidebar .group { color:var(--fg); font-weight:600; }
+.sidebar a:hover, .sidebar a:focus-visible { background:var(--panel); color:var(--accent); }
+.sidebar [aria-current] { background:var(--panel); box-shadow:inset 3px 0 var(--accent);
+                           color:var(--accent); font-weight:600; }
+.sidebar .sub { padding-left:24px; font-size:13px; }
+:target { scroll-margin-top:16px; }
+@media (max-width:850px) {
+  .layout { display:block; }
+  .sidebar { position:static; max-height:none; border:0; border-bottom:1px solid var(--line); padding:0 14px; }
+  .sidebar summary { display:list-item; padding:12px 10px; }
+  .sidebar nav { max-height:60vh; overflow:auto; }
+  .sidebar a { padding-block:10px; }
+  header { padding:12px 18px; gap:16px; }
+  main { padding:22px 18px 60px; }
+}
 h1 { font-size:30px; margin:0 0 16px; }
 h2 { font-size:22px; margin:32px 0 12px; border-bottom:1px solid var(--line); padding-bottom:6px; }
 h3 { font-size:18px; margin:26px 0 10px; }
@@ -72,7 +95,44 @@ def render(markdown_text):
     return body, converter.toc_tokens
 
 
-def page(title, body, source=None):
+def sidebar(groups, current, headings):
+    def link(url, label, css=""):
+        active = ' aria-current="page"' if url == current else ""
+        return f'<a class="{css}" href="{html.escape(url)}"{active}>{html.escape(label)}</a>'
+
+    def sections(tokens):
+        for token in tokens:
+            level = token["level"]
+            if level in (2, 3):
+                label = html.unescape(re.sub(r"<[^>]+>", "", token["name"]))
+                yield link(current + "#" + token["id"], label, "sub" if level == 3 else "")
+            yield from sections(token["children"])
+
+    def listing(links):
+        return "<ul>" + "".join(f"<li>{item}</li>" for item in links) + "</ul>"
+
+    items = list(sections(headings))
+    content = "<strong>On this page</strong>" + listing(items) if items else ""
+    for title, url, pages in groups:
+        content += link(url, title, "group")
+        content += listing(link(path, label) for path, label in pages)
+    return f"""<details class="sidebar" open>
+<summary>Contents</summary>
+<nav aria-label="Contents">{content}</nav>
+</details>
+<script>
+const menu = document.querySelector('.sidebar');
+const narrow = matchMedia('(max-width:850px)');
+function resizeMenu() {{ menu.open = !narrow.matches; }}
+resizeMenu();
+narrow.addEventListener('change', resizeMenu);
+menu.addEventListener('click', event => {{
+  if (narrow.matches && event.target.closest('a')) menu.open = false;
+}});
+</script>"""
+
+
+def page(title, body, source=None, *, navigation=""):
     language = "zh" if CJK.search(body) else "en"
     edit = ""
     if source is not None:
@@ -95,10 +155,13 @@ def page(title, body, source=None):
 <nav><a href="{BASE}tutorials/">Tutorials</a><a href="{BASE}docs/">Docs</a>
 <a href="{REPOSITORY}">GitHub</a></nav>
 </header>
+{'<div class="layout">' if navigation else ''}
+{navigation}
 <main>
 {body}
 {edit}
 </main>
+{'</div>' if navigation else ''}
 </body>
 </html>
 """
@@ -214,9 +277,8 @@ def check_links():
             relative = path.removeprefix("/kvtorch/").rstrip("/")
             candidate = OUT / relative if relative else OUT
             if candidate.is_dir():
-                if not (candidate / "index.html").exists():
-                    problems.append((page_path.relative_to(OUT), link))
-            elif not candidate.exists():
+                candidate = candidate / "index.html"
+            if not candidate.exists():
                 problems.append((page_path.relative_to(OUT), link))
             elif anchor and candidate.suffix == ".html":
                 ids = set(re.findall(r'id="([^"]+)"', candidate.read_text(encoding="utf-8")))
@@ -240,45 +302,63 @@ def build():
     body, _ = render(rewrite(readme, ROOT / "README.md"))
     write(OUT / "index.html", page("kvtorch", body))
 
-    docs = sorted((ROOT / "docs").glob("*.md"))
-    cards = "".join(
-        f'<a class="card" href="/kvtorch/docs/{doc.stem}.html">'
-        f'<h3>{html.escape(title_of(doc.read_text(encoding="utf-8"), doc.stem))}</h3>'
-        f'<p>{html.escape(summary_of(doc.read_text(encoding="utf-8")))}</p></a>'
-        for doc in docs
-    )
-    write(OUT / "docs" / "index.html",
-          page("Docs", f"<h1>Docs</h1><div class=\"cards\">{cards}</div>"))
-    for doc in docs:
-        text = doc.read_text(encoding="utf-8")
-        body, _ = render(rewrite(text, doc))
-        write(OUT / "docs" / f"{doc.stem}.html", page(title_of(text, doc.stem), body))
-
+    docs = sorted((ROOT / "docs").glob("*.md"), key=lambda path: (path.stem != "start", path.stem))
     tutorials = sorted(
         (directory for directory in TUTORIAL.iterdir() if directory.is_dir() and not directory.name.startswith((".", "_"))),
         key=lambda directory: int(directory.name.split("-", 1)[0]) if directory.name.split("-", 1)[0].isdigit() else 999,
     )
-    cards = ""
+    sources = {path: path.read_text(encoding="utf-8") for path in docs}
     for directory in tutorials:
         readme = directory / "README.md"
-        text = readme.read_text(encoding="utf-8") if readme.exists() else ""
-        title = title_of(text, directory.name)
-        summary = summary_of(text)
+        sources[directory] = readme.read_text(encoding="utf-8") if readme.exists() else ""
+    titles = {path: title_of(text, path.stem) for path, text in sources.items()}
+    groups = [
+        ("Docs", BASE + "docs/", [
+            (f"{BASE}docs/{doc.stem}.html", titles[doc])
+            for doc in docs
+        ]),
+        ("Tutorials", BASE + "tutorials/", [
+            (f"{BASE}tutorials/{directory.name}/", f"{directory.name.split('-', 1)[0]} · {titles[directory]}")
+            for directory in tutorials
+        ]),
+    ]
+
+    def guide(title, body, path, headings=()):
+        navigation = sidebar(groups, BASE + path, headings)
+        target = OUT / path
+        if path.endswith("/"):
+            target = target / "index.html"
+        write(target, page(title, body, navigation=navigation))
+
+    cards = "".join(
+        f'<a class="card" href="/kvtorch/docs/{doc.stem}.html">'
+        f'<h3>{html.escape(titles[doc])}</h3>'
+        f'<p>{html.escape(summary_of(sources[doc]))}</p></a>'
+        for doc in docs
+    )
+    guide("Docs", f'<h1>Docs</h1><div class="cards">{cards}</div>', "docs/")
+    for doc in docs:
+        body, headings = render(rewrite(sources[doc], doc))
+        guide(titles[doc], body, f"docs/{doc.stem}.html", headings)
+
+    cards = ""
+    for directory in tutorials:
+        title = titles[directory]
+        summary = summary_of(sources[directory])
         roles = [role.name for role in sorted(directory.iterdir())
                  if role.is_dir() and (role / "__main__.py").exists()]
         tags = "".join(f'<span class="tag">{html.escape(role)}</span>' for role in roles)
         cards += (f'<a class="card" href="/kvtorch/tutorials/{directory.name}/">'
                   f'<h3>{html.escape(title)}</h3><p>{html.escape(summary)}</p>'
                   f'<div class="tags">{tags}</div></a>')
-    write(OUT / "tutorials" / "index.html",
-          page("Tutorials", f"<h1>Tutorials</h1><p class=\"meta\">Discovered from <code>tutorial/</code>.</p>"
-                            f"<div class=\"cards\">{cards}</div>"))
+    guide("Tutorials", f'<h1>Tutorials</h1><p class="meta">Discovered from <code>tutorial/</code>.</p>'
+                       f'<div class="cards">{cards}</div>', "tutorials/")
 
     for directory in tutorials:
         readme = directory / "README.md"
+        headings = []
         if readme.exists():
-            text = readme.read_text(encoding="utf-8")
-            body, _ = render(rewrite(text, readme))
+            body, headings = render(rewrite(sources[directory], readme))
         else:
             members = [path.relative_to(directory).as_posix() for path in sorted(directory.rglob("*"))
                        if path.is_file() and path.name != ".DS_Store"]
@@ -286,8 +366,7 @@ def build():
             body = (f"<h1>{html.escape(directory.name)}</h1>"
                     f"<p class=\"meta\">This tutorial directory has no README yet. "
                     f"Files present:</p><ul>{listing}</ul>")
-        write(OUT / "tutorials" / directory.name / "index.html",
-              page(title_of(readme.read_text(encoding="utf-8") if readme.exists() else directory.name, directory.name), body))
+        guide(titles[directory], body, f"tutorials/{directory.name}/", headings)
 
     write(OUT / ".nojekyll", "")
     problems = check_links()
