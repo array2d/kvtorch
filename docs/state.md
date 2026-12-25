@@ -2,6 +2,14 @@
 
 [Home](../README.md) · [Typed keys](#typed-keys-and-values) · [KVTree](#kvtree) · [Registered GPU memory](#registered-gpu-memory)
 
+## Why give training state an address?
+
+We built kvtorch so that replacing a training component would not require every other component to adopt its implementation. The idea comes from [KVLang](https://kvlang.com/). Its runtime uses [KVSpace](https://github.com/array2d/kvspace) to allocate and address the data behind values, data structures and thread stacks. A typed key identifies an allocation even when two processes map it at different virtual addresses.
+
+[deepx-infer](https://github.com/array2d/deepx-infer) applies this idea to inference. A loader can populate weights that an executor looks up alongside execution plans and session caches. In kvtorch, PyTorch still runs the model and autograd. KVSpace gives selected training state a layout that independent loaders, scorers, trainers and checkpoint writers can use. Neither application needs to compile the model in KVLang.
+
+Consider the [CPU reader](../tutorial/10-host/reader/). After step 3 it can open `optimizer.0.weight.exp_avg`, the first AdamW moment for layer 0's weights. The publication counter selects slot 1, and the [typed path](#typed-keys-and-values) selects the tensor inside that slot. The reader needs no model class, optimizer object or running trainer. It needs the key, the tensor layout and the rule for deciding which update is complete.
+
 ## Where does a restart begin?
 
 Suppose a single-host training group has published microbatch **13** and the latest checkpoint covers **8**.
