@@ -1,17 +1,89 @@
-# GRPO：组内相对优势的策略优化
+# Group relative policy optimization
 
-本教程角色为 `dataloader`、`reinforcement_learning`、`training`、`checkpoint`，另有 `holder` 初始化并常驻持有显存。各角色分别从同一运行目录的 KVTree 读取配置。
+The loader draws each eight-point pen path on a 32 × 32 grid. The sampler draws `group_size` actions per image and records individual rewards and behavior log probabilities. Training normalizes rewards within each group and uses the smaller of the raw and clipped objectives. The probability ratio is clipped to [0.8, 1.2]. A near-zero mean advantage can still produce a gradient.
 
-- 采样进程对每个输入抽取 `group_size` 个动作，保存动作、逐样本奖励、行为策略对数概率。
-- 训练组在组内对奖励做标准化得到优势，再对策略比值做裁剪（`clamp(0.8, 1.2)`）并取最小值，得到 GRPO 损失。
+Each role can live in its own repository. [dataloader](dataloader/) · [reinforcement_learning](reinforcement_learning/) · [training](training/) · [checkpoint](checkpoint/) · [holder](holder/)
 
-图中箭头表示运行时通过 KVSpace 传递的数据或等待的发布计数。各角色源码相互独立。
+![Local data flow and publication counters](dependencies.svg)
 
-![数据流](dependencies.svg)
+## Two pods with eight GPUs each
 
-## 启动
+Use [UCI Pen-Based Recognition of Handwritten Digits](https://archive.ics.uci.edu/dataset/81) with [config.json](config.json). Follow the [multinode guide](../../docs/multinode.md#prepare-each-machine) to set the environment in each terminal. Set these values for this tutorial and run the download once on each pod.
 
-先构建 KVSpace 和 deepx-heap-cuda。命令从 kvtorch 根目录执行。各角色可分别部署，启动时把对应目录换成独立仓库的绝对路径即可。
+```sh
+t=tutorial/2-grpo
+job=trial-pen
+root="$PWD/jobs/$job"
+python3 -m kvtorch.datasets --download pen
+```
+
+Run the [coordinator and launchers](../../docs/multinode.md#launch) with those variables. With 16 examples per rank and 2 microbatches per update, the job processes 1,024 distinct examples and commits steps 1 and 2. Use the [global restart procedure](../../docs/multinode.md#resume-and-failure-boundaries) after a pod failure.
+
+## Distributed key tree
+
+Each heading names a local KVSpace. Paths start at `/` in that space. Braces group siblings or mark repeated indices. Every pod receives the job configuration. The archive repeats it under `/checkpoint/config/`. The IP is metadata. Only local ranks appear under the pod's typed ID, indexed by global rank.
+
+The live input ring has four slots. Training and registered GPU storage use two each. `{name}` is a dotted parameter name. Its archive `{path}` expands to typed segments, for example `encoder/layers/encoder_layer_0/mlp/@uint32:0/weight`. `training/published` counts microbatches. The control targets count optimizer steps.
+
+```text
+run/space
+├── configuration/
+│   ├── {accumulation,backend,batch,dataset,lr,seed,steps,tutorial,version}
+│   ├── workers_per_pod
+│   ├── model/
+│   │   └── {hidden_dim,image_size,mlp_dim,num_classes,num_heads,num_layers,patch_size}
+│   └── producers/@uint32:{i}
+├── control/{committed,ready,requested,saved}
+├── job/
+│   ├── {job,pod,pods,session}
+│   └── restore/{snapshot,step}
+└── pod/@uint32:{pod}/
+    ├── ip
+    └── rank/@uint32:{rank}/{local,loss,published,sample}
+
+run/live/space
+├── configuration/
+│   ├── {accumulation,batches_per_epoch,compiled,epochs,group_size,learning_rate}
+│   ├── {local_batch,mixed_precision,pod,pods,processes,ring_capacity,seed}
+│   └── shared_device
+├── control/{admitted,paused}
+├── dataloader/
+│   ├── written
+│   └── slot/{slot}/{image,sample,target}
+├── device/
+│   ├── ready
+│   ├── gradient/slot/{slot}/{gradient.{name},metrics}
+│   └── model/slot/{slot}/
+│       └── {optimizer.{name}.exp_avg,optimizer.{name}.exp_avg_sq,parameter.{name}}
+├── model/
+│   └── {hidden_dim,image_size,mlp_dim,num_classes,num_heads,num_layers,patch_size}
+├── reinforcement_learning/
+│   ├── written
+│   └── slot/{slot}/{action,behavior_log_probability,policy_step,reward}
+└── training/
+    ├── published
+    └── slot/{slot}/
+        ├── {accumulated,consumed,epoch,gradient_present.{name},learning_rate.0}
+        └── {optimizer.{name}.step,step}
+
+archive/{snapshot}/space
+├── checkpoint/
+│   ├── {job,pod,pods,snapshot,step}
+│   └── config/{configuration subtree}
+└── training/
+    ├── published
+    └── slot/@uint8:{slot}/
+        ├── {accumulated,consumed,epoch,metrics,step}
+        ├── gradient/{path}
+        ├── gradient_present/{path}
+        ├── learning_rate/@uint32:0
+        ├── optimizer/{path}/{exp_avg,exp_avg_sq,step}
+        └── parameter/{path}
+```
+
+## Single-host synthetic run
+
+Complete the [CUDA build](../../docs/start.md#cuda-build-and-tests) and run from the repository root. These commands use two GPUs and NCCL. Add `--shared-device` to the holder for two Gloo processes on one GPU. The holder also accepts `--compiled` and `--mixed-precision`.
 
 ```sh
 roles="$PWD/tutorial/2-grpo"
@@ -24,7 +96,7 @@ python3 "$roles/holder" "$run" --processes 2 &
 owner=$!
 ```
 
-看到 `device storage ready` 后启动业务角色。
+Wait for `device storage ready`. Use the same run directory, environment and visible GPU 0 for all local roles. Across containers, share the mount, locks, user and network namespace.
 
 ```sh
 python3 "$roles/dataloader" "$run" &
@@ -33,7 +105,18 @@ python3 "$roles/checkpoint" "$run" --interval 8 &
 python3 -m torch.distributed.run --standalone --nproc-per-node=2 "$roles/training" "$run"
 ```
 
-末批归档完成后，执行 `kill "$owner"` 释放显存。显存仍在时，直接重启退出的角色，训练组需要整组重启。显存丢失时，停止旧任务，在新目录从已完成归档重建。看到显存就绪后，重新执行上面的业务角色命令。
+The archiver selects the latest complete publication every eight microbatches and always saves the last one. Wait for `consumed=32` before releasing the holder.
+
+```sh
+kill "$owner"
+wait "$owner"
+```
+
+## Recovery
+
+If the holder still owns valid memory, keep the run directory and restart failed producers or the archiver independently. Restart all training ranks together. Producers continue after their own `written` counter. Training restores the published cursor, model and accumulated gradients.
+
+If GPU memory is lost and the archive lags behind, stop the old run. Restore the last complete snapshot in a fresh directory. The archive supplies the execution settings.
 
 ```sh
 old="$run"
@@ -41,3 +124,5 @@ run=$(mktemp -d)/training
 python3 "$roles/holder" "$run" --resume-from "$old/checkpoint" &
 owner=$!
 ```
+
+After the holder is ready, repeat the producer, checkpoint and training commands. Regenerate input starting at `consumed + 1`. A completed run has no batches left to replay.

@@ -1,10 +1,76 @@
-# 用 KVSpace 管理一次完整的 CPU 训练更新
+# Inspect and restart training from host tensors
 
-这个例子训练一个带 BatchNorm 和 Dropout 的小网络，用输入各维之和作为回归目标。它有两个可单独部署的仓库。`training` 负责初始化、产生样本、计算损失、更新并提交。`reader` 只读一次提交，查看配置或指定张量，不需要导入模型。两者只共享 KVSpace 的运行目录。
+In distributed mode, each rank predicts red wine quality from 11 standardized features. A GELU network with hidden widths 128 and 64 minimizes squared error. Each local leader publishes a full host replica. The independent checkpoint process archives that replica. The [standalone CPU example](#restart-a-cpu-trainer) also records tensors saved for backward and optional operator traces.
 
-## 从第 3 步恢复
+Each role can live in its own repository. [training](training/) · [checkpoint](checkpoint/) · [reader](reader/)
 
-准备 Python 3.10–3.13、PyTorch 2.7.1、CMake 和 C 编译器。使用 macOS 或 Linux 本地文件系统，Linux 还需要 libatomic。假定 `kvtorch`、`kvspace` 和 `deepx-heap-cuda` 三个源码目录同级。这里用到后两者的 Python 绑定，CPU 运行无需编译 CUDA 库。若 KVSpace 缺少分配器头文件，先在 kvtorch 根目录执行 `bash ../kvspace/ci/deps.sh`。
+## Two pods with eight GPUs each
+
+Use [UCI Wine Quality](https://archive.ics.uci.edu/dataset/186) with [config.json](config.json). Follow the [multinode guide](../../docs/multinode.md#prepare-each-machine) to set the environment in each terminal. Set these values for this tutorial and run the download once on each pod.
+
+```sh
+t=tutorial/10-host
+job=trial-wine
+root="$PWD/jobs/$job"
+python3 -m kvtorch.datasets --download wine
+```
+
+Run the [coordinator and launchers](../../docs/multinode.md#launch) with those variables. With 32 examples per rank and 1 microbatch per update, the job processes 1,024 distinct examples and commits steps 1 and 2. Use the [global restart procedure](../../docs/multinode.md#resume-and-failure-boundaries) after a pod failure.
+
+## Distributed key tree
+
+Each heading names a local KVSpace. Paths start at `/` in that space. Braces group siblings or mark repeated indices. Every pod receives the job configuration. The archive repeats it under `/checkpoint/config/`. The IP is metadata. Only local ranks appear under the pod's typed ID, indexed by global rank.
+
+```text
+run/space
+├── configuration/
+│   ├── {backend,batch,dataset,features,seed,steps,tutorial,version}
+│   ├── workers_per_pod
+│   ├── hidden/@uint32:{i}
+│   └── optimizer/
+│       ├── lr
+│       └── betas/@uint32:{i}
+├── control/{committed,ready,requested,saved}
+├── job/
+│   ├── {job,pod,pods,session}
+│   └── restore/{snapshot,step}
+└── pod/@uint32:{pod}/
+    ├── ip
+    └── rank/@uint32:{rank}/{local,loss,published,sample}
+
+run/live/space
+└── training/
+    ├── published
+    └── slot/@uint8:{slot}/
+        ├── {accumulated,consumed,step}
+        ├── gradient/@uint32:{layer}/{bias,weight}
+        ├── gradient_present/@uint32:{layer}/{bias,weight}
+        ├── learning_rate/@uint32:0
+        ├── optimizer/@uint32:{layer}/
+        │   ├── bias/{exp_avg,exp_avg_sq,step}
+        │   └── weight/{exp_avg,exp_avg_sq,step}
+        └── parameter/@uint32:{layer}/{bias,weight}
+
+archive/{snapshot}/space
+├── checkpoint/
+│   ├── {job,pod,pods,snapshot,step}
+│   └── config/{configuration subtree}
+└── training/
+    ├── published
+    └── slot/@uint8:{slot}/
+        ├── {accumulated,consumed,step}
+        ├── gradient/@uint32:{layer}/{bias,weight}
+        ├── gradient_present/@uint32:{layer}/{bias,weight}
+        ├── learning_rate/@uint32:0
+        ├── optimizer/@uint32:{layer}/
+        │   ├── bias/{exp_avg,exp_avg_sq,step}
+        │   └── weight/{exp_avg,exp_avg_sq,step}
+        └── parameter/@uint32:{layer}/{bias,weight}
+```
+
+## Restart a CPU trainer
+
+The standalone CPU model uses BatchNorm and Dropout and predicts the sum of its inputs. `training` generates samples, computes loss, updates the model and publishes. `reader` opens a selected field without importing the model. Follow the [CPU setup](../../docs/start.md#cpu-quickstart) on macOS or Linux. You only need the Python bindings of deepx-heap-cuda.
 
 ```sh
 make build test-host
@@ -22,38 +88,53 @@ python3 "$reader" "$run" optimizer.0.weight.exp_avg
 python3 "$reader" "$run"
 ```
 
-每条命令都是新进程。两个路径变量可分别指向独立仓库。第二次 `train` 只读取已提交的配置与状态，从第 4 步继续。最后一条命令列出字段、形状与类型。省略 `--trace` 仍能读取反向传播保存的张量。`init` 要求新的目录，已有运行目录直接执行 `train`。
+Each command starts a fresh process. Set the two paths to independent checkouts if desired. Initialize a new directory once. The second `train` resumes at step 4. The final command lists field names, shapes and dtypes. Omitting `--trace` still preserves tensors needed by backward.
 
-## 一次提交包括什么
+### CPU key tree
 
-- `/configuration/` 存放批大小、总步数、种子、AdamW 的学习率、两个衰减系数、epsilon、权重衰减和追踪开关。`/model/` 存放输入维度、隐层大小和 Dropout 概率。模型代码和具体损失函数由训练仓库定义。
-- `/training/published` 指定最近完成的步数。当前可读路径为 `/training/slot/@uint8:{published % 2}/`。第 0 步是初始状态，样本、损失和激活为占位值。
-- `x`、`target`、`prediction`、`loss`、`saved.*`、`gradient.*` 对应本次前向和反向。`parameter.*`、`buffer.*`、`optimizer.*`、`rng` 对应这一步完成后的模型、优化器及用于下一步的随机数状态。查看预测时应注意，提交中的权重已经更新过。
-- 开启追踪会追加 `op.{序号}.{算子名}`，保存 PyTorch eager 调度层可见的非空张量输出快照，跳过仅分配未初始化存储的操作。它不改变原算子的返回值，也无法看到内核内部的临时工作区。
+```text
+run/space
+├── configuration/
+│   ├── {batch_size,seed,steps,trace}
+│   └── optimizer/
+│       ├── {name,learning_rate,epsilon,weight_decay}
+│       └── betas/@uint32:{i}
+├── model/{features,hidden,dropout}
+└── training/
+    ├── published
+    └── slot/@uint8:{slot}/
+        ├── {step,consumed,accumulated,rng,x,target,prediction,loss}
+        ├── learning_rate/@uint32:0
+        ├── buffer/@uint32:1/{running_mean,running_var,num_batches_tracked}
+        ├── parameter/@uint32:{layer}/{weight,bias}
+        ├── gradient/@uint32:{layer}/{weight,bias}
+        ├── gradient_present/@uint32:{layer}/{weight,bias}
+        ├── optimizer/@uint32:{layer}/{weight,bias}/{step,exp_avg,exp_avg_sq}
+        ├── saved/@uint32:{i}
+        └── op/@uint32:{i}/{operator path}
+```
 
-## 键和值的类型
+`published % 2` selects the current slot. At step zero, batch, loss and activation fields contain placeholders. Inputs, predictions, loss, saved values and gradients describe the computation just performed. Parameters, buffers, optimizer and RNG describe the state after the update.
 
-训练仓库和读者都使用严格路径。选择第 0 层的一阶矩时，读者把逻辑名 `optimizer.0.weight.exp_avg` 解析成 `optimizer/@uint32:0/weight/exp_avg`，只映射该字段和损失。以第 3 步为例，完整键为 `/training/slot/@uint8:1/optimizer/@uint32:0/weight/exp_avg`，值的 `attr.langtype` 为 `[16,4]float32`，值体为 256 个字节。
+At step 3, `optimizer.0.weight.exp_avg` selects `/training/slot/@uint8:1/optimizer/@uint32:0/weight/exp_avg`. Its `attr.langtype` is `[16,4]float32` and the body occupies 256 bytes. The reader maps this field and the loss. The optimizer name is UTF-8 and the two decay coefficients are float64 values under uint32 indices.
 
-优化器配置是嵌套记录。`/configuration/optimizer/name` 存 UTF-8 文本，`/configuration/optimizer/betas/` 下用连续的 uint32 下标存两个 float64 标量。层、保存序号和算子序号也按 uint32 索引。可以单独列举或读取一个子树。
+### Storage and lifetime
 
-## 如何管理存储
+A dry run determines the order, shapes and types for two fixed slots. The writer copies parameters, buffers and AdamW state to the next slot. It uses `load_state_dict(assign=True)` and binds gradients and optimizer tensors in place. Publication follows successful completion. A restart overwrites a failed write from the last complete state.
 
-初始化先试跑一步，按保存顺序、形状和类型预留两套固定字段。每次训练把上一槽中的参数、缓冲区和 AdamW 状态复制到下一槽，用 `load_state_dict(assign=True)` 和直接绑定的梯度及优化器张量原地计算。写者成功完成全部工作后才更新发布计数。失败的写入留在未发布槽，重启后从上一次提交覆盖它。
+`saved_tensors_hooks` copies values into `saved.N` during forward and retrieves them by name during backward. Transposed values survive, original strides and aliases may change. Finish the graph inside the write scope. Clone a reader's slice before holding it long term. With tracing, `op` records nonempty eager operator outputs and skips uninitialized allocations. Kernel-private workspace remains invisible.
 
-`kvtorch.activations.saved_tensors` 使用 `torch.autograd.graph.saved_tensors_hooks`。前向把每个需要保存的值复制到 `saved.N`，反向按名称取回。张量可包含转置视图，保存的是值，存储别名和原始步幅不保留。计算图必须在同一个写槽作用域内用完。读者切片仍会占用原槽，长期保留时先调用 `clone()`。
+Use fixed execution paths and nonempty dense tensors. Reinitialize after changes to the model, device or PyTorch version that affect save order. The CPU test covers one writer and process interruption. Two slots retain limited history and give no power-loss guarantee.
 
-这个协议适合固定形状、固定执行路径的非空稠密张量。改变计算路径、设备或 PyTorch 版本可能改变保存顺序和算子序列，应重新初始化。该例只验证 CPU 单写者和进程中断恢复，双槽不会保存完整历史，也没有提供断电持久性。
+### CPU measurements
 
-## 本机结果
+On Apple Silicon with Python 3.12, PyTorch 2.7.1 and one CPU thread, we warmed up for 10 steps and alternated five 30-step runs per mode. Times are medians of per-run averages. Sizes count tensor bodies in one slot, excluding keys, attributes, allocator overhead and the other slot.
 
-在 Apple Silicon、Python 3.12、PyTorch 2.7.1、单线程 CPU 上，默认模型预热 10 步，随后交替测量两种配置各 5 轮，每轮 30 步。下表为每轮平均耗时的中位数。字节数只计算单个训练槽中各字段的张量值，未计入另一个槽、键、属性和分配开销。
-
-| 模式 | 单槽字段数 | 单槽张量字节 | 每步耗时 |
+| Mode | Fields | Bytes per slot | Time per step |
 |---|---:|---:|---:|
-| 默认 | 61 | 10,138 | 16.12 ms |
-| 开启追踪 | 167 | 24,214 | 22.16 ms |
+| Default | 61 | 10,138 | 16.12 ms |
+| Trace | 167 | 24,214 | 22.16 ms |
 
-两种模式都存了 13 个反向所需张量，共 2,624 字节。追踪额外保存 106 个算子输出，增加 14,076 字节。建议在需要逐算子核对时开启。该小模型的耗时不能外推到大模型或 CUDA。
+Both modes saved 13 tensors for backward totaling 2,624 bytes. Tracing added 106 outputs and 14,076 bytes. Use these figures only for this small CPU model.
 
-`make test-host` 对照原生 PyTorch 的每一步，检查绑定地址、反向读槽、布局不一致、旧视图阻止复用和崩溃恢复。测试刻意在第 4 步更新之后、发布之前改坏目标权重并退出。读者仍看到第 3 步，新进程续训到第 8 步后，全部 167 个字段与连续训练一致。
+`make test-host` compares each step against native PyTorch and checks binding, backward reads, layout mismatches, view lifetime and crash recovery. It corrupts step 4 before publication and verifies that readers still see step 3. After replay to step 8 all 167 fields match the uninterrupted run.

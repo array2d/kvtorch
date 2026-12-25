@@ -1,17 +1,86 @@
-# 数据合成：生成式数据角色
+# Train from a synthetic data producer
 
-本教程没有 dataloader 角色，由 `synthesizer` 生成批次数据。各角色分别从 同一运行目录的 KVTree 读取配置，`holder` 负责初始化并常驻持有显存。
+The `synthesizer` owns its own ring. In the distributed run it adds Gaussian noise at scale 0.12 to real character images and clips pixels to [0, 1]. The standalone producer generates synthetic batches. Both supply images and labels for cross-entropy. A generative model could implement this same producer contract.
 
-- 没有外部 dataloader，改由 `synthesizer` 进程按批生成带噪声的图像与标签。
-- `synthesizer` 独占 `/synthesizer` 环，训练组消费同一份数据。
+Each role can live in its own repository. [synthesizer](synthesizer/) · [training](training/) · [checkpoint](checkpoint/) · [holder](holder/)
 
-图中箭头表示运行时通过 KVSpace 传递的数据或等待的发布计数。各角色源码相互独立。
+![Local data flow and publication counters](dependencies.svg)
 
-![数据流](dependencies.svg)
+## Two pods with eight GPUs each
 
-## 启动
+Use [Kuzushiji-49](https://github.com/rois-codh/kmnist) with [config.json](config.json). Follow the [multinode guide](../../docs/multinode.md#prepare-each-machine) to set the environment in each terminal. Set these values for this tutorial and run the download once on each pod.
 
-先构建 KVSpace 和 deepx-heap-cuda。命令从 kvtorch 根目录执行。各角色可分别部署，启动时把对应目录换成独立仓库的绝对路径即可。
+```sh
+t=tutorial/8-synthetic-data
+job=trial-k49
+root="$PWD/jobs/$job"
+python3 -m kvtorch.datasets --download k49
+```
+
+Run the [coordinator and launchers](../../docs/multinode.md#launch) with those variables. With 16 examples per rank and 2 microbatches per update, the job processes 1,024 distinct examples and commits steps 1 and 2. Use the [global restart procedure](../../docs/multinode.md#resume-and-failure-boundaries) after a pod failure.
+
+## Distributed key tree
+
+Each heading names a local KVSpace. Paths start at `/` in that space. Braces group siblings or mark repeated indices. Every pod receives the job configuration. The archive repeats it under `/checkpoint/config/`. The IP is metadata. Only local ranks appear under the pod's typed ID, indexed by global rank.
+
+The live input ring has four slots. Training and registered GPU storage use two each. `{name}` is a dotted parameter name. Its archive `{path}` expands to typed segments, for example `encoder/layers/encoder_layer_0/mlp/@uint32:0/weight`. `training/published` counts microbatches. The control targets count optimizer steps.
+
+```text
+run/space
+├── configuration/
+│   ├── {accumulation,backend,batch,dataset,lr,noise_scale,seed,steps,tutorial}
+│   ├── {version,workers_per_pod}
+│   ├── model/
+│   │   └── {hidden_dim,image_size,mlp_dim,num_classes,num_heads,num_layers,patch_size}
+│   └── producers/@uint32:{i}
+├── control/{committed,ready,requested,saved}
+├── job/
+│   ├── {job,pod,pods,session}
+│   └── restore/{snapshot,step}
+└── pod/@uint32:{pod}/
+    ├── ip
+    └── rank/@uint32:{rank}/{local,loss,published,sample}
+
+run/live/space
+├── configuration/
+│   ├── {accumulation,batches_per_epoch,compiled,epochs,learning_rate,local_batch}
+│   ├── {mixed_precision,noise_scale,pod,pods,processes,ring_capacity,seed}
+│   └── shared_device
+├── control/{admitted,paused}
+├── device/
+│   ├── ready
+│   ├── gradient/slot/{slot}/{gradient.{name},metrics}
+│   └── model/slot/{slot}/
+│       └── {optimizer.{name}.exp_avg,optimizer.{name}.exp_avg_sq,parameter.{name}}
+├── model/
+│   └── {hidden_dim,image_size,mlp_dim,num_classes,num_heads,num_layers,patch_size}
+├── synthesizer/
+│   ├── written
+│   └── slot/{slot}/{image,sample,target}
+└── training/
+    ├── published
+    └── slot/{slot}/
+        ├── {accumulated,consumed,epoch,gradient_present.{name},learning_rate.0}
+        └── {optimizer.{name}.step,step}
+
+archive/{snapshot}/space
+├── checkpoint/
+│   ├── {job,pod,pods,snapshot,step}
+│   └── config/{configuration subtree}
+└── training/
+    ├── published
+    └── slot/@uint8:{slot}/
+        ├── {accumulated,consumed,epoch,metrics,step}
+        ├── gradient/{path}
+        ├── gradient_present/{path}
+        ├── learning_rate/@uint32:0
+        ├── optimizer/{path}/{exp_avg,exp_avg_sq,step}
+        └── parameter/{path}
+```
+
+## Single-host synthetic run
+
+Complete the [CUDA build](../../docs/start.md#cuda-build-and-tests) and run from the repository root. These commands use two GPUs and NCCL. Add `--shared-device` to the holder for two Gloo processes on one GPU. The holder also accepts `--compiled` and `--mixed-precision`.
 
 ```sh
 roles="$PWD/tutorial/8-synthetic-data"
@@ -24,7 +93,7 @@ python3 "$roles/holder" "$run" --processes 2 &
 owner=$!
 ```
 
-看到 `device storage ready` 后启动业务角色。
+Wait for `device storage ready`. Use the same run directory, environment and visible GPU 0 for all local roles. Across containers, share the mount, locks, user and network namespace.
 
 ```sh
 python3 "$roles/synthesizer" "$run" &
@@ -32,7 +101,18 @@ python3 "$roles/checkpoint" "$run" --interval 8 &
 python3 -m torch.distributed.run --standalone --nproc-per-node=2 "$roles/training" "$run"
 ```
 
-末批归档完成后，执行 `kill "$owner"` 释放显存。显存仍在时，直接重启退出的角色，训练组需要整组重启。显存丢失时，停止旧任务，在新目录从已完成归档重建。看到显存就绪后，重新执行上面的业务角色命令。
+The archiver selects the latest complete publication every eight microbatches and always saves the last one. Wait for `consumed=32` before releasing the holder.
+
+```sh
+kill "$owner"
+wait "$owner"
+```
+
+## Recovery
+
+If the holder still owns valid memory, keep the run directory and restart failed producers or the archiver independently. Restart all training ranks together. Producers continue after their own `written` counter. Training restores the published cursor, model and accumulated gradients.
+
+If GPU memory is lost and the archive lags behind, stop the old run. Restore the last complete snapshot in a fresh directory. The archive supplies the execution settings.
 
 ```sh
 old="$run"
@@ -40,3 +120,5 @@ run=$(mktemp -d)/training
 python3 "$roles/holder" "$run" --resume-from "$old/checkpoint" &
 owner=$!
 ```
+
+After the holder is ready, repeat the producer, checkpoint and training commands. Regenerate input starting at `consumed + 1`. A completed run has no batches left to replay.
