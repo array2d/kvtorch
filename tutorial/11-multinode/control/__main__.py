@@ -1,0 +1,60 @@
+"""The only local role that accesses the cross-host control store."""
+import argparse
+from pathlib import Path
+
+from kvtorch.config import write_config
+from kvtorch.control import Control
+from kvtorch.kvspace import LANGTYPE, connect, exclusive, load_counter, store_counter, watch_reach
+
+
+def run(args):
+    link = Control(args.host, args.port, args.job)
+    spec = link.read("config")
+    if spec["job"] != args.job or not 0 <= args.pod < spec["pods"]:
+        raise ValueError("unexpected job or pod")
+    session, restore = spec["session"], spec["restore"]
+    start = restore["step"]
+    with connect(args.run, create=True) as space:
+        write_config(space, "/configuration/", spec["config"])
+        write_config(space, "/job/", {k: v for k, v in spec.items() if k != "config"} | {"pod": args.pod})
+        for key in ("requested", "saved", "committed", "ready"):
+            path = f"/control/{key}"
+            space.allocate(path, 8, {LANGTYPE: b"uint64"})
+            store_counter(space, path, 0 if key == "ready" else start)
+    (args.run / "configured").touch()
+    watch_reach(args.run, "/control/ready", 1)
+    link.publish(f"{session}/ready/{args.pod}", dict(restore, pod=args.pod))
+    seq = 0
+    while start < spec["config"]["steps"]:
+        seq += 1
+        prefix = f"{session}/{seq}"
+        token = link.read(prefix + "/request")
+        target = token["step"]
+        if (not start < target <= spec["config"]["steps"]
+                or token["snapshot"] != f"{session}-{target}"):
+            raise ValueError("invalid checkpoint request")
+        with connect(args.run) as space:
+            store_counter(space, "/control/requested", target)
+        watch_reach(args.run, "/control/saved", target)
+        with connect(args.run) as space:
+            if load_counter(space, "/control/saved") != target:
+                raise ValueError("local archive step does not match request")
+        link.publish(f"{prefix}/saved/{args.pod}", dict(token, pod=args.pod))
+        if link.read(prefix + "/committed") != token:
+            raise ValueError("wrong global commit")
+        with connect(args.run) as space:
+            store_counter(space, "/control/committed", target)
+        link.publish(f"{prefix}/observed/{args.pod}", dict(token, pod=args.pod))
+        start = target
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("run", type=Path)
+    parser.add_argument("--host", required=True)
+    parser.add_argument("--port", type=int, default=29510)
+    parser.add_argument("--pod", type=int, required=True)
+    parser.add_argument("--job", required=True)
+    args = parser.parse_args()
+    with exclusive(args.run.parent, "control"):
+        run(args)

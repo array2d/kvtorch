@@ -33,6 +33,10 @@ python3 tutorial/10-host/reader "$run" step
 
 第一次读取显示 `published 3` 和第 0 层权重的 AdamW 一阶矩。第二次显示 `published 8` 和 `step tensor(8)`。读者没有导入模型。`make test-host` 还会在第 4 步发布前改坏待发布权重并强制退出，检查第 3 步是否仍可读，再逐字段对照续训与连续训练的结果。
 
+## 跨 Pod 控制
+
+运行 `make test-multinode` 在回环网络模拟两个 Pod，验证配置分发、全员归档和中断恢复。见[部署说明](../tutorial/11-multinode/)。
+
 ## 构建与验证
 
 在 macOS 或 Linux 上尝试主机张量管理，见 [CPU 教程](../tutorial/10-host/)。`make test-host` 测试主机训练，`make test-frozen test-roles` 需安装 torchvision，验证冻结模型恢复和角色隔离。下文为 CUDA 教程的环境要求。
@@ -66,7 +70,7 @@ CUDA_VISIBLE_DEVICES=0 make test BACKEND=gloo PROCESSES=2 COMPILED=1 MIXED_PRECI
 
 ### 适用边界
 
-教程限定单机、固定进程数、等长分区、完整模型副本和每批同步梯度。关闭同步的累积（`no_sync()`）、参数或优化器分片、独立进程组、进程私有状态和不可重放的外部环境都需要额外的状态所有权规则。当前协议不支持这些模式。手动 CUDA Graph 捕获不得跨越映射、恢复和发布。
+GPU 教程限定单机、固定进程数、等长分区、完整模型副本和每批同步梯度。关闭同步的累积（`no_sync()`）、参数或优化器分片、独立进程组、进程私有状态和不可重放的外部环境都需要额外的状态所有权规则。当前协议不支持这些模式。手动 CUDA Graph 捕获不得跨越映射、恢复和发布。
 
 同配置恢复要求相同的计算环境。更换编译模式、设备或精度可能改变舍入结果和后续采样。单卡测试不覆盖多卡 NCCL、跨机器通知或断电持久性。
 

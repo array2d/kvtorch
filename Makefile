@@ -18,7 +18,7 @@ export PYTHONDONTWRITEBYTECODE := 1
 export OMP_NUM_THREADS := 1
 export CUBLAS_WORKSPACE_CONFIG := :4096:8
 
-.PHONY: build device test test-host test-frozen test-roles
+.PHONY: build device test test-host test-frozen test-roles test-multinode
 build:
 	cmake -S "$(KVSPACE_SOURCE)" -B "$(KVSPACE_LIBRARY)" $(KVSPACE_HEADERS) -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 	cmake --build "$(KVSPACE_LIBRARY)" --target kvspace -j
@@ -38,3 +38,6 @@ test-frozen:
 
 test-roles:
 	$(PYTHON) tests/roles.py
+
+test-multinode:
+	$(PYTHON) tests/multinode.py
