@@ -27,6 +27,8 @@ body { margin:0; background:var(--bg); color:var(--fg);
 a { color:var(--accent); }
 header { flex-wrap:wrap; border-bottom:1px solid var(--line); padding:14px 24px; display:flex; gap:24px; align-items:center; }
 header a { text-decoration:none; font-weight:600; }
+.brand { display:inline-flex; align-items:center; gap:10px; color:var(--fg); font-size:18px; }
+.brand img { display:block; border-radius:7px; }
 header nav { color:var(--muted); font-size:14px; display:flex; gap:16px; }
 main { min-width:0; overflow-wrap:anywhere; padding:32px 24px 80px; }
 .layout { display:grid; grid-template-columns:276px minmax(0,1fr); }
@@ -48,7 +50,10 @@ main { min-width:0; overflow-wrap:anywhere; padding:32px 24px 80px; }
   .sidebar summary { display:list-item; padding:12px 10px; }
   .sidebar nav { max-height:60vh; overflow:auto; }
   .sidebar a { padding-block:10px; }
-  header { padding:12px 18px; gap:16px; }
+  header { padding:12px 16px; gap:12px; }
+  header nav { gap:12px; }
+  .brand { font-size:16px; gap:7px; }
+  .brand img { width:28px; height:28px; }
   main { padding:22px 18px 60px; }
 }
 h1 { font-size:30px; margin:0 0 16px; }
@@ -146,11 +151,16 @@ def page(title, body, source=None, *, navigation=""):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
+<link rel="icon" href="{BASE}assets/kvspace.svg" type="image/svg+xml">
 <style>{STYLE}</style>
 </head>
 <body>
 <header>
-<a href="{BASE}">kvtorch</a>
+<a class="brand" href="{BASE}" aria-label="kvtorch home">
+<picture>
+<source media="(prefers-reduced-motion: reduce)" srcset="{BASE}assets/kvspace.svg">
+<img src="{BASE}assets/kvspace-walk.gif" width="34" height="34" alt="">
+</picture>kvtorch</a>
 <nav><a href="{BASE}tutorials/">Tutorials</a><a href="{BASE}docs/">Docs</a>
 <a href="{REPOSITORY}">GitHub</a></nav>
 </header>
@@ -233,6 +243,7 @@ def summary_of(markdown_text):
 
 def copy_assets():
     """Copy everything that markdown links point at into /files."""
+    shutil.copytree(ROOT / "site/assets", OUT / "assets", ignore=shutil.ignore_patterns(".DS_Store"))
     for source in sorted(TUTORIAL.rglob("*")):
         if not source.is_file() or source.name == ".DS_Store" or source.suffix == ".pyc":
             continue

@@ -13,3 +13,7 @@ python3 site/build.py
 The output is published by `.github/workflows/pages.yml` to
 <https://array2d.github.io/kvtorch/>. The workflow triggers on changes to
 `README.md`, `docs/`, `tutorial/`, `kvtorch/*.py`, or `site/`.
+
+The header uses [KVLang's walking KVSpace mark](https://github.com/array2d/kvlang/blob/master/site/public/img/kvspace-walk.gif)
+under its [MIT license](assets/KVLang-LICENSE.txt). The favicon and reduced-motion header use
+[the static mark from deepx-infer](https://array2d.github.io/deepx-infer/kvspace.svg).
