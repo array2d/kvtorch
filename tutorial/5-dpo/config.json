@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "tutorial": "5-dpo",
+  "dataset": "semeion",
+  "backend": "nccl",
+  "workers_per_pod": 8,
+  "steps": 2,
+  "accumulation": 2,
+  "batch": 16,
+  "seed": 117,
+  "lr": 0.001,
+  "model": {
+    "image_size": 32,
+    "patch_size": 4,
+    "num_layers": 3,
+    "num_heads": 4,
+    "hidden_dim": 128,
+    "mlp_dim": 256,
+    "num_classes": 10
+  },
+  "producers": [
+    "dataloader",
+    "reference"
+  ]
+}

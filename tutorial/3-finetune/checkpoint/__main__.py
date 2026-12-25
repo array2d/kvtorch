@@ -3,6 +3,7 @@ from pathlib import Path
 
 import torch
 
+from kvtorch import cluster
 from kvtorch.kvspace import connect, exclusive, published_number, watch_reach
 from kvtorch.kvtorch import copy_fields, publishing_state, read_state, read_training_state, scalars
 
@@ -35,6 +36,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     parser.add_argument("--interval", type=int, default=8)
+    parser.add_argument("--cluster", type=Path)
     arguments = parser.parse_args()
+    if arguments.cluster:
+        cluster.checkpoint_vision(arguments.directory, arguments.cluster, frozen=False)
+        raise SystemExit(0)
     with exclusive(arguments.directory, "checkpoint"):
         checkpoint(arguments.directory, arguments.interval)

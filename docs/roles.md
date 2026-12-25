@@ -1,56 +1,55 @@
-# kvtorch 组件与训练类型
+# Four roles in a training job
 
-[返回首页](../README.md) · [训练类型表](#训练类型与四组分工) · [评分器替换实验](scorer.md) · [训练状态协议](state.md)
+[Home](../README.md) · [Training methods](#training-methods) · [Replace a scorer](scorer.md) · [Run on two pods](multinode.md)
 
-## 四组职责
+Follow one tool call through an agent run. **Input** records what the agent did. **Loss** evaluates the response. **Training** recomputes the action probability under the current policy and backpropagates. **State** keeps enough information to recover, including the response if the call cannot be replayed.
 
-四组按职责划分，部署时允许一组包含多个独立仓库，也允许同一进程承担几种职责。判断一项计算放在哪里，先看它产生什么，再看谁需要对它求导。
+These roles describe responsibilities. One process can serve several roles, and one role can span several repositories.
 
-- **Training（训练核心）** 选择一批相互匹配的输入和评分，执行可训练模型的前向、反向、梯度累积和优化器更新。只有训练组能推进 `/training/published`。该计数按微批次递增，`step` 按实际优化器更新递增。
-- **Input（输入生产）** 提供样本、偏好对或轨迹。数据加载器读数据集，推理服务生成候选，Agent 与环境交互并记录动作、观测和行为策略版本。输出回答“发生了什么”。
-- **Loss（目标与评分）** 定义哪些结果值得学习，以及如何计算损失。参考模型打分、教师 logits、奖励和离线优势等无梯度结果可以由独立进程发布。依赖当前模型输出的可微目标在 Training 的计算图里执行。仅把一个 loss 数值写进 KVSpace，另一个进程无法据此恢复 PyTorch 的反向传播图。
-- **State（整体状态管理）** 包含 KVSpace holder（目录名 `holder`）和 `checkpoint`。前者初始化布局和配置、持有注册显存，后者选择完整提交并独立归档。训练组拥有更新权，holder 负责存储寿命，checkpoint 负责恢复点。三者可以有不同的生命周期。
+- **Training** selects matching inputs and scores, runs forward and backward, accumulates gradients and updates parameters. Only Training advances `/training/published`. In the GPU vision tutorials that counts microbatches. The `step` field counts optimizer updates.
+- **Input** produces examples, preference pairs or trajectories. Loaders read datasets, inference workers sample candidates and agents record actions, observations and the behavior policy version.
+- **Loss** defines the objective. Detached outputs such as teacher logits, rewards, reference scores and offline advantages can come from independent workers. Differentiable terms stay in the trainer's autograd graph. Publishing a loss scalar alone cannot transport that graph to another process.
+- **State** manages storage lifetime and recovery. The `holder` initializes the layout and holds registered GPU memory. The `checkpoint` process archives complete publications. In a cluster, a coordinator commits one snapshot across all pods.
 
-以 Agent 为例，执行工具调用属于 Input，对工具返回值打分属于 Loss，根据当前策略重算动作概率并反传属于 Training，保留不可重放的调用记录属于 State。DPO 可以直接消费离线偏好对。GRPO 还需要同一问题的成组采样和行为策略版本。两者都能复用同一套训练提交机制。
+## Training methods
 
-## 训练类型与四组分工
+The first ten rows link to runnable examples. Each supports [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
 
-带链接的行覆盖本仓库全部教程，标为“扩展”的行是设计示例。前九项均由 `holder` 管理注册显存，`checkpoint` 归档训练进度、权重、梯度和优化器状态，表中 State 栏突出每行的差异。各行可以组合，例如用合成数据做监督微调，再用低秩适配器做 DPO。
-
-| 训练类型 | Training · 更新谁 | Input · 从哪里来 | Loss · 如何评价 | State · 如何恢复 |
+| Method | Training | Input | Loss | State |
 |---|---|---|---|---|
-| [1 · DDP ViT 单动作策略训练](../tutorial/1-ddp-vit/) | 多副本同步更新策略 | `dataloader` 供图，采样器产动作和旧对数概率 | 按分类结果给奖励，用策略概率比加权 | 校验 `policy_step`，按微批次恢复累积梯度 |
-| [2 · GRPO](../tutorial/2-grpo/) | 重算组内每个动作的当前概率 | 每个样本采一组动作 | 组内标准化奖励，裁剪策略概率比 | 保存组大小、种子和策略进度，整组重放 |
-| [3 · 监督微调](../tutorial/3-finetune/) | 更新全部分类模型参数 | `dataloader` 产图像与标签 | 分类交叉熵 | 依据周期、批号和种子恢复数据顺序 |
-| [4 · 低秩适配器示例](../tutorial/4-qlora/) | 分类头增加低秩分支，当前仍更新基座 | 图像与标签 | 分类交叉熵 | 当前归档全模型和低秩分支，尚未实现量化基座 |
-| [5 · DPO](../tutorial/5-dpo/) | 更新策略，固定参考模型 | `dataloader` 产偏好对 | `reference` 给出两项参考分数，训练组计算相对偏好损失 | `/frozen` 单独保存原始参考权重 |
-| [6 · 知识蒸馏](../tutorial/6-distill/) | 更新学生模型 | 图像批次 | `teacher` 发布 logits，训练组计算带温度的 KL 散度 | `/frozen` 单独保存教师权重 |
-| [7 · Agent RL](../tutorial/7-agent-rl/) | 按时间维计算策略概率 | 模拟轨迹，同一动作沿时间维展开 | 逐步折扣奖励和组内裁剪目标 | 用种子、步数和策略版本重建模拟轨迹 |
-| [8 · 合成数据训练](../tutorial/8-synthetic-data/) | 更新分类模型 | `synthesizer` 按批生成图像与标签 | 分类交叉熵 | 用批号、种子和噪声配置重放 |
-| [9 · Agent 工具调用](../tutorial/9-agent-tool-rl/) | 更新策略，当前未使用观测作条件 | 采样器附加模拟工具观测 | 当前仍按动作和折扣奖励计算 | 观测只进运行环，真实工具调用还需可恢复的记录 |
-| [10 · CPU 张量管理](../tutorial/10-host/) | 单进程更新带 BatchNorm 和 Dropout 的网络 | 在写槽内生成回归样本 | 均方误差，反向读取 `saved.*` | 主机双槽保存随机数、批次、训练状态和可选算子快照 |
-| [11 · 跨 Pod 协调](../tutorial/11-multinode/) | NCCL 或 Gloo 同步更新 DDP 副本 | 按步数和全局 rank 生成本地样本 | 均方误差 | 下发配置和目标步，收齐所有 Pod 的归档回执后提交全局版本 |
-| 扩展 · 语言模型预训练与续训 | 更新语言模型 | 分片语料、分词、序列拼接 | 下一词元交叉熵 | 数据分片游标、未拼满序列、学习率调度 |
-| 扩展 · 指令微调 / 多模态 SFT | 更新语言模型或投影层 | 对话、图像、音频与掩码 | 仅对目标位置计损失 | 模板、分词器、编码器版本和数据游标 |
-| 扩展 · LoRA / QLoRA | 只更新适配器 | 复用监督样本或偏好对 | 复用 SFT、DPO 或其他目标 | 冻结基座版本、量化参数、适配器和对应优化器状态 |
-| 扩展 · 奖励模型训练 | 更新打分模型 | 人类或 AI 标注的排序对 | 成对排序损失或分数回归 | 标注版本、奖励模型、分数归一化参数 |
-| 扩展 · PPO / RLHF / RLAIF | 更新策略与价值模型 | 推理采样器产轨迹、旧概率和旧价值 | 奖励、优势估计、裁剪目标、价值损失和 KL 约束 | 同步记录策略与价值版本、参考模型和轨迹消费位置 |
-| 扩展 · 在线偏好优化 | 用新偏好对更新策略 | 推理服务生成候选，保留生成版本 | 判别器排序，训练组计算偏好损失 | 固定打分器版本，按偏好对去重和确认消费 |
-| 扩展 · 自监督 / 对比学习 | 更新编码器 | 样本增强、多视图或图文对 | 对比损失或掩码重建 | 负样本队列、动量编码器和采样状态 |
-| 扩展 · 扩散模型 | 更新去噪网络 | 原始样本、条件、噪声与时间步 | 噪声或速度预测误差 | 噪声调度、随机数状态和权重滑动平均 |
-| 扩展 · 离策略强化学习 | 更新策略与价值网络 | 环境交互和经验回放 | 时序差分目标与策略损失 | 回放池、采样优先级、目标网络和环境状态 |
-| 扩展 · 对抗训练（GAN） | 交替更新生成器与判别器 | 真实样本和潜变量 | 判别损失与生成损失 | 两套模型、优化器与交替更新位置 |
+| [1 · DDP ViT policy](../tutorial/1-ddp-vit/) | Update replicated policy | Images, sampled actions, old log probabilities | Classification reward weighted by policy ratio | Check policy step and recover partial accumulation |
+| [2 · GRPO](../tutorial/2-grpo/) | Recompute action probabilities | Group of samples per image | Normalize rewards within groups, clip ratios | Replay whole groups using seed, group size and policy version |
+| [3 · Supervised fine-tuning](../tutorial/3-finetune/) | Update all classifier parameters | Labeled images | Cross-entropy | Seed, epoch and batch order |
+| [4 · Low-rank branch](../tutorial/4-qlora/) | Update base and adapter | Labeled images | Cross-entropy | Full model and low-rank head |
+| [5 · DPO](../tutorial/5-dpo/) | Update policy | Chosen and rejected labels | Frozen reference scores and relative preference loss | Keep original reference under `/frozen/` |
+| [6 · Distillation](../tutorial/6-distill/) | Update student | Images | Teacher logits and temperature-scaled KL | Frozen teacher weights |
+| [7 · Agent RL](../tutorial/7-agent-rl/) | Evaluate actions over time | Simulated repeated actions | Discounted rewards and clipped group objective | Horizon, seed and policy version |
+| [8 · Synthetic data](../tutorial/8-synthetic-data/) | Update classifier | Generated or augmented images | Cross-entropy | Noise scale, seed and batch |
+| [9 · Agent with tools](../tutorial/9-agent-tool-rl/) | Update policy without conditioning on observations | Simulated tool observations | Discounted action rewards | Ring holds observations. External calls would need a durable log |
+| [10 · Host state](../tutorial/10-host/) | CPU network or distributed MLP | Generated features or wine data | Mean squared error | Host slots. CPU mode also saves RNG, activations and optional traces |
+| Language model pretraining | Update language model | Tokenized and packed shards | Next-token cross-entropy | Shard cursor, partial sequences and LR schedule |
+| Instruction tuning or multimodal SFT | Update model or projector | Conversations, media, masks | Target tokens only | Templates, tokenizer, encoders and cursor |
+| LoRA or QLoRA | Update adapters only | Supervision or preference pairs | SFT, DPO or another objective | Base version, quantization, adapters and optimizer |
+| Reward modeling | Update scorer | Human or AI rankings | Pairwise ranking or regression | Label version and score normalization |
+| PPO, RLHF or RLAIF | Update policy and critic | Trajectories, old probabilities and values | Advantages, clipped policy, value loss and KL | Policy, critic, reference and rollout cursor |
+| Online preference learning | Update policy from new pairs | Versioned candidates | Judge rankings and preference loss | Judge version, deduplication and pair receipts |
+| Self-supervised or contrastive | Update encoder | Augmented views or image-text pairs | Contrastive or masked prediction | Negative queue, momentum encoder and sampler |
+| Diffusion | Update denoiser | Samples, conditioning, noise and timesteps | Noise or velocity error | Schedule, RNG and moving average |
+| Off-policy RL | Update actor and critic | Environment and replay samples | Temporal difference and policy objectives | Replay priorities, target networks and environment |
+| GAN | Alternate generator and discriminator | Real samples and latent variables | Adversarial objectives | Both models, optimizers and update phase |
 
-## 组件怎样独立演进
+## Deploy roles independently
 
-`tutorial/<示例>/` 是一组独立仓库的集合。**每个角色子目录都可单独复制和部署。** 角色可使用 KVSpace、kvtorch、PyTorch 及自身的运行依赖。禁止导入其他示例、同组兄弟目录或父包中的公共实现，也不通过相对文件路径读取对方的代码或配置。通用存储与同步能力放在 kvtorch，各角色通过约定好的 KVTree 交换数据。图中的箭头表示运行时数据流和等待条件。运行 `make test-roles` 可检查隔离加载并执行 CPU 训练与独立读取。
+Each `tutorial/<example>/` is a collection of independent repositories. Copy a role directory anywhere. It may depend on kvtorch, KVSpace, PyTorch and its own runtime dependencies. It must work without sibling roles, parent helpers or code and configuration from another tutorial. Shared storage and coordination belong in kvtorch. Arrows in the diagrams represent runtime dependencies. Run `make test-roles` to check isolated imports and separate CPU trainer and reader deployments.
 
-这套协议把变更范围限制在对应的角色里。把人工样本换成合成样本，如果字段和分布约定保持一致，改 Input 即可。把在线参考打分换成预计算结果，改 Loss 的无梯度部分即可。调整归档间隔，改 State 即可。改变可微目标、更新规则或输入语义时，则要重新核对 Training 的实现。
+The boundary works when producers agree on keys, types, meanings, order and publication timing. Changing a data source affects Input. Replacing a frozen model with cached scores affects Loss. Changing archive frequency affects State. Revisit Training when the objective, update rule or input semantics change.
 
-DPO 和蒸馏把不可变的参考权重放在运行空间和归档各自的 `/frozen/`，恢复时读取归档中的原始副本。缺少该目录的旧归档需要另行找回原始参考权重，不能用训练中的模型代替。
+For DPO and distillation, retain the original frozen model in both the live space and the archive. A legacy archive missing `/frozen/` needs those original weights before recovery.
 
-当前限制主要来自同步关系。输入环使用相同批号和同一个消费位置，在线采样还要等待上一批训练提交。这样容易验证重放，但慢速工具调用会阻塞训练。增加组件时建议优先做三件事。
+## Where the design needs more work
 
-1. **明确输入与评分的匹配规则。** 除批号外，约定运行标识、样本或轨迹 ID、结构版本、生成策略版本和打分器版本。Training 只接收匹配的数据，明确过期结果是丢弃、重算还是允许复用。现有 `policy_step` 只覆盖其中一部分。
-2. **让每个输入源能独立推进。** 对一批产生多条轨迹、乱序评分或一条轨迹训练多次的场景，为各来源分别保存已确认的消费位置。训练提交时一起确认实际消费的记录。对不可重放的外部工具调用，保存请求标识、返回值和幂等处理结果。
-3. **用恢复结果检验解耦。** 固定输入和权重后，替换一个独立评分仓库，验证训练首步一致。再在评分完成、优化器更新和归档复制期间分别中断，检查恢复后无漏样、无重复更新、无参考模型漂移。可重算的中间张量按需追踪，避免让每个算子都成为跨进程同步点。
+All input rings currently share a batch number and a consumption cursor. Online sampling waits for the preceding training publication. A slow tool can stall a whole job. Three changes would support asynchronous agents.
+
+1. Match records by job, sample or trajectory ID, schema, policy and scorer version. Define when to reject, recompute or reuse stale results. The current `policy_step` covers only part of this.
+2. Track each source's acknowledged position for fan-out, out-of-order scoring and repeated use. Commit consumed IDs with training state. Record external request IDs, responses and idempotency decisions.
+3. Test substitutions and interruptions. Compare the first update with a replacement scorer. Interrupt scoring, optimization and archiving separately. Check for lost samples, duplicate updates and drift in frozen weights. Trace reproducible intermediates only as needed.

@@ -6,6 +6,7 @@ from threading import Event
 import torch
 from torchvision.models.vision_transformer import VisionTransformer
 
+from kvtorch import cluster
 from kvtorch.kvspace import connect
 from kvtorch.kvtorch import (
     batch_field, initialize_adamw, live_training_fields, own_device_storage, read_state,
@@ -40,9 +41,9 @@ def trainable_parameters(model):
             if ".down." in name or ".up." in name]
 
 
-def initial_state(settings):
+def initial_state(settings, architecture=MODEL):
     torch.manual_seed(settings["seed"])
-    model = lora_model(MODEL, settings["rank"])
+    model = lora_model(architecture, settings["rank"])
     for parameter in model.parameters():
         parameter.requires_grad_(False)
     for _, parameter in trainable_parameters(model):
@@ -90,6 +91,7 @@ def hold(directory):
     stopped = Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     with own_device_storage(directory):
+        (directory / "device-ready").touch()
         print("device storage ready", flush=True)
         stopped.wait()
 
@@ -100,12 +102,16 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--processes", type=int)
     source.add_argument("--resume-from", type=Path)
+    source.add_argument("--cluster", type=Path)
     source.add_argument("--hold-only", action="store_true")
     parser.add_argument("--shared-device", action="store_true")
     parser.add_argument("--compiled", action="store_true")
     parser.add_argument("--mixed-precision", action="store_true")
     arguments = parser.parse_args()
-    if arguments.hold_only:
+    if arguments.cluster:
+        cluster.initialize_vision(arguments.directory, arguments.cluster, CONFIGURATION, initial_state,
+                                  initialize)
+    elif arguments.hold_only:
         if arguments.shared_device or arguments.compiled or arguments.mixed_precision:
             parser.error("--hold-only takes no execution settings")
     elif arguments.resume_from:

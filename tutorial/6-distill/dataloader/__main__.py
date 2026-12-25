@@ -1,13 +1,17 @@
+import os
 import sys
 
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
+from kvtorch import cluster
 from kvtorch.kvspace import connect, exclusive, load_counter
 from kvtorch.kvtorch import scalars, write_ring
 
 
 def load(directory):
+    if os.environ.get("KVTORCH_CLUSTER"):
+        return cluster.vision_input(directory, "dataloader", "distill")
     with connect(directory) as kvspace:
         settings = scalars(kvspace, "/configuration/")
         model = scalars(kvspace, "/model/")

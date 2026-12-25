@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 
+from kvtorch.cluster import reserve_ranks
 from kvtorch.config import write_config
 from kvtorch.control import Control
 from kvtorch.kvspace import LANGTYPE, connect, exclusive, load_counter, store_counter, watch_reach
@@ -17,6 +18,7 @@ def run(args):
     with connect(args.run, create=True) as space:
         write_config(space, "/configuration/", spec["config"])
         write_config(space, "/job/", {k: v for k, v in spec.items() if k != "config"} | {"pod": args.pod})
+        reserve_ranks(space, spec["config"], dict(spec, pod=args.pod))
         for key in ("requested", "saved", "committed", "ready"):
             path = f"/control/{key}"
             space.allocate(path, 8, {LANGTYPE: b"uint64"})

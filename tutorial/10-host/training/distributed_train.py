@@ -9,6 +9,8 @@ import torch.distributed as dist
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 
+from kvtorch.cluster import report
+from kvtorch.datasets import indices, load
 from kvtorch.config import read_config
 from kvtorch.kvspace import connect, exclusive, published_number, store_counter, watch_reach
 from kvtorch.kvtorch import (
@@ -29,6 +31,9 @@ def create_model(cfg, device):
 def train(run, archive, cfg, job, local_rank, device):
     rank, world = dist.get_rank(), dist.get_world_size()
     leader = local_rank == 0
+    if "dataset" in cfg:
+        features, targets = load(cfg["dataset"])
+        order = indices(len(features), cfg["seed"], world, cfg["batch"], cfg["steps"])
     torch.manual_seed(cfg["seed"])
     model = create_model(cfg, device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["optimizer"]["lr"],
@@ -69,13 +74,20 @@ def train(run, archive, cfg, job, local_rank, device):
         for n in range(step + 1, target + 1):
             # Generate a separate replayable shard for each global rank.
             seed = cfg["seed"] + (n - 1) * world + rank
-            generator = torch.Generator(device=device).manual_seed(seed)
-            x = torch.randn(cfg["batch"], cfg["features"], generator=generator, device=device)
+            if "dataset" in cfg:
+                sample = order[n - 1, rank]
+                x, y = features[sample].to(device), targets[sample].to(device)
+            else:
+                generator = torch.Generator(device=device).manual_seed(seed)
+                x = torch.randn(cfg["batch"], cfg["features"], generator=generator, device=device)
+                y = x.sum(dim=1, keepdim=True)
+                sample = torch.arange(cfg["batch"]) + (seed - cfg["seed"]) * cfg["batch"]
             opt.zero_grad(set_to_none=True)
-            loss = nn.functional.mse_loss(network(x), x.sum(dim=1, keepdim=True))
+            loss = nn.functional.mse_loss(network(x), y)
             loss.backward()
             opt.step()
             # After the update each replica contributes to the same scalar metric.
+            report(run, local_rank, n, sample, loss, job["pod"])
             metric = loss.detach()
             dist.all_reduce(metric)
             if leader:

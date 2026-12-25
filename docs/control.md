@@ -1,26 +1,26 @@
-# 多机训练只同步哪些键
+# What crosses the network
 
-**KVSpace 管本地数据，跨机控制只同步需要全局一致的决策。** 例如一次训练任务下发优化器参数，或要求所有 Pod 在第 400 步保存。训练进程自己决定如何通过 DDP、FSDP 或其他方式同步张量。[第 11 个教程](../tutorial/11-multinode/)覆盖 CPU/Gloo 和双机 16 卡 NCCL DDP。
+[Home](../README.md) · [Two-pod walkthrough](multinode.md)
 
-| 内容 | 写入方 | 生效范围 |
+KVSpace allocates and addresses local shared memory. A request to save step 400 needs a shared decision and a receipt from every pod. It needs no remote access to tensor storage. Training processes manage gradient and metric collectives with PyTorch DDP.
+
+| Record | Writer | Readers and scope |
 |---|---|---|
-| 任务配置、成员列表或数量、恢复版本 | 协调者 | 所有 Pod，启动时落入各自的 KVSpace |
-| 检查点序号、目标步、归档名 | 协调者 | 全员到达同一训练边界 |
-| 归档完成回执 | 每个 Pod 的控制进程 | 协调者按成员逐一核对 |
-| 全局提交版本 | 协调者 | 所有 Pod 下一次恢复的依据 |
-| 输入、模型、梯度、优化器张量和显存句柄 | 对应的本地组件 | 留在本地 KVSpace。训练需要的集合通信由训练框架负责 |
+| Job configuration, membership and restore version | Coordinator | Every pod materializes a local copy |
+| Sequence, target step and snapshot name | Coordinator | All pods stop at one optimizer boundary |
+| Saved receipt | Pod controller | Coordinator validates each member |
+| Committed snapshot | Coordinator | All pods recover from the same manifest |
+| Samples, model, gradients, optimizer and GPU handles | Local components | Local KVSpace and training replicas |
 
-同一条通知到达不同 Pod 的时间不同。只发一个布尔开关可能让各 Pod 保存不同的步数，也无法分辨两次连续请求。每次指令应包含任务、启动 ID、序号和目标步。进度分为训练已发布、本地已归档、全局已提交三个值。只有最后一个值能决定整组恢复位置。
+A boolean flag can arrive at different steps and cannot distinguish two consecutive requests. Each command has a job, session, sequence and target. Track training publication, local archive completion and global commitment separately. Only the global commit selects a cluster restart point.
 
-## 同步库选型
+## Choosing a coordination service
 
-| 可选方案 | 适用边界 |
+| Service | Fit |
 |---|---|
-| [PyTorch TCPStore](https://docs.pytorch.org/docs/2.7/distributed.html#torch.distributed.TCPStore) | 本次实现。现有 PyTorch 已提供独立的键值服务、等待和条件写入。控制进程无需加入训练进程组。单个服务退出后内存记录丢失，因此恢复依据单独保存。 |
-| [etcd](https://etcd.io/docs/v3.6/learning/api/) | 需要多副本控制服务时优先评估。事务可按版本比较并写入，Watch 可通知变更，租约可表示存活。断线或历史被压缩后需要重新读取权威状态。 |
-| [Kubernetes ConfigMap](https://kubernetes.io/docs/concepts/configuration/configmap/) | 适合启动参数。挂载文件的更新有传播延迟，单靠文件更新无法确认各 Pod 已保存。 |
-| [Redis Pub/Sub](https://redis.io/docs/latest/develop/pubsub/) | 可用于唤醒订阅方。消息最多投递一次，断线期间可能丢失，仍需可重新读取的指令和回执。 |
+| [PyTorch TCPStore](https://docs.pytorch.org/docs/2.7/distributed.html#torch.distributed.TCPStore) | Used here. PyTorch provides a standalone store with waits and conditional writes. Controllers stay outside the training group. A separate manifest survives loss of the in-memory service. |
+| [etcd](https://etcd.io/docs/v3.6/learning/api/) | Consider for replicated control. Transactions support revision checks, watches signal changes and leases track liveness. Reread authoritative state after disconnection or history compaction. |
+| [Kubernetes ConfigMap](https://kubernetes.io/docs/concepts/configuration/configmap/) | Useful for startup configuration. Mounted updates propagate asynchronously and provide no archive receipts. |
+| [Redis Pub/Sub](https://redis.io/docs/latest/develop/pubsub/) | Useful for wakeups. At-most-once delivery can lose messages during disconnection. Keep commands and receipts available for rereading. |
 
-控制记录由 [kvtorch/control.py](../kvtorch/control.py) 编解码。当前接口只允许字符串键、有限数值、布尔、字符串和非空列表或字典。远端不解析本地内存偏移。训练配置若需要动态变更，应在指令中另带配置版本和生效步，并把该版本写入检查点。原型只分发启动配置和 checkpoint 指令。
-
-[返回首页](../README.md)
+[control.py](../kvtorch/control.py) accepts string keys, finite numbers, booleans, strings and nonempty lists or maps. Each record is limited to 16 KiB. The service has no way to dereference local offsets. This prototype distributes startup settings and checkpoint requests. Dynamic reconfiguration would need a version and effective step recorded in the archive.

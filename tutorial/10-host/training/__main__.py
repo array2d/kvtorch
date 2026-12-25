@@ -1,6 +1,8 @@
 """One CPU training step is one KVSpace publication."""
 
 import argparse
+import os
+import sys
 from pathlib import Path
 
 import torch
@@ -149,4 +151,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if os.environ.get("KVTORCH_CLUSTER"):
+        from distributed_train import main as distributed_main
+        distributed_main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+    else:
+        main()

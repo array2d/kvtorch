@@ -1,16 +1,14 @@
-# DPO 评分器替换实验
+# Replace the DPO reference scorer
 
-[返回首页](../README.md) · [运行环境](start.md) · [DPO 教程](../tutorial/5-dpo/)
+[Home](../README.md) · [Setup](start.md) · [DPO tutorial](../tutorial/5-dpo/)
 
-## 替换一个评分器
+The [reference worker](../tutorial/5-dpo/reference/__main__.py) computes log probabilities for the chosen and rejected labels. The [trainer](../tutorial/5-dpo/training/__main__.py) reads two vectors in input order. A lookup service can replace the worker when it honors the same contract.
 
-[DPO 教程](../tutorial/5-dpo/) 的[参考评分器](../tutorial/5-dpo/reference/__main__.py)为每个样本的优选与落选标签计算对数概率。[训练组](../tutorial/5-dpo/training/__main__.py)只读取与该批样本顺序一致的两组分数。评分器可以独立更换，前提是保持下面的约定。
-
-| 评分器的工作 | 和其他角色的约定 |
+| Operation | Contract |
 |---|---|
-| 确定从哪一批开始 | 从 `/reference/written + 1` 继续，等 `/dataloader/written` 到达同一批号 |
-| 对齐样本 | 从输入环读取 `image`、`chosen_label`、`rejected_label`，使用 `/frozen/` 的固定参考权重 |
-| 交付第 n 批分数 | 按样本原顺序写入两个长度为批大小的 float32 向量和一个 int64 标量，再发布 `/reference/written` |
+| Resume | Start at `/reference/written + 1`. Wait for `/dataloader/written` to reach that batch. |
+| Match samples | Read `image`, `chosen_label` and `rejected_label`. Use the fixed weights in `/frozen/` or cached scores for that exact reference. |
+| Publish batch n | Write two batch-length float32 vectors in sample order and one int64 scalar, then advance `/reference/written`. |
 
 ```python
 from kvtorch.kvtorch import write_ring
@@ -23,21 +21,21 @@ def publish_scores(directory, n, chosen_logp, rejected_logp, policy_step):
     })
 ```
 
-三个字段都要写。`policy_step` 来自评分器读取第 n 批输入时最近一次训练提交的 `step`，可以与批号不同。当前 DPO 训练组只取两个分数向量。查表时还必须保证数据集、样本 ID、标签含义、预处理和冻结权重一致。
+Write all three fields. `policy_step` is the latest published training step when the scorer reads the input. It can differ from the batch number. The current DPO trainer consumes the two vectors. Cache correctness also depends on the dataset, IDs, label semantics, preprocessing and frozen weights.
 
-### 实测一次替换
+## What the comparison tests
 
-下面的 CPU 对照实验启动两个独立的评分进程。第一次按固定参考权重计算各类别分数，并按样本 ID 缓存。第二次直接查表，评分进程无需加载模型。两次都使用教程的输入环、`inputs` 和 `dpo_loss`，执行相同的一步 CPU AdamW 更新。为避免初始化时各类得分相同，实验固定随机种子，初始化非零的参考分类头，将两次策略的初始分类头都缩放到它的 0.8 倍。
+Two separate CPU processes score the same 32 pairs. The first computes scores for all classes with the frozen model and caches them by sample ID. The second reads the table without loading a model. Both runs use the tutorial input ring, `inputs` and `dpo_loss` and perform one AdamW update. A fixed seed initializes a nonzero reference head so classes can get different scores. Each policy starts with that head scaled by 0.8.
 
 ```text
 PASS 32 pairs 20 state fields
 ```
 
-断言以零容差检查优选和落选分数、损失及更新后的全部模型状态。此实验验证了评分器替换与首步计算，未覆盖 GPU、分布式通信或线上缓存失效。
+Zero-tolerance assertions compare both sets of log probabilities, loss and all updated model fields. This experiment covers one CPU update. GPU execution, distributed communication and cache invalidation require separate tests.
 
-## 复现命令
+## Reproduce
 
-先完成 [CPU 试跑](start.md#在-cpu-上验证恢复)，在同一终端从仓库根目录运行。下方对照程序只为实验加载各角色入口，各角色自身无需导入其他角色。
+Complete the [CPU quickstart](start.md#cpu-quickstart) and run this from the repository root in the same shell. Only the comparison harness loads multiple role entry points.
 
 ```sh
 python3 -m pip install torchvision==0.22.1

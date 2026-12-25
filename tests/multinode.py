@@ -15,7 +15,7 @@ from kvtorch.control import Control
 from kvtorch.kvspace import connect, load_counter, published_number
 from kvtorch.kvtorch import read_state
 
-TUTORIAL = Path(__file__).resolve().parents[1] / "tutorial" / "11-multinode"
+TUTORIAL = Path(__file__).resolve().parents[1] / "tutorial" / "10-host"
 HOST = "127.0.0.1"
 
 
@@ -46,7 +46,7 @@ def attempt(root, name, *, crash=False, resume=False):
     dirs = [root / str(i) / name for i in range(2)]
     stores = [d.parent / "archive" for d in dirs]
     config = root / "config.json"
-    cfg = json.loads((TUTORIAL / "config.json").read_text())
+    cfg = json.loads((TUTORIAL / "smoke.json").read_text())
     cfg.update(workers_per_pod=2, hidden=[8, 8])
     root.mkdir(parents=True, exist_ok=True)
     config.write_text(json.dumps(cfg))
@@ -80,7 +80,7 @@ def attempt(root, name, *, crash=False, resume=False):
     try:
         for directory in dirs:
             directory.parent.mkdir(parents=True, exist_ok=True)
-        server = start("coord", TUTORIAL / "coordinator", coord, "--host", HOST, "--port", "0",
+        server = start("coord", "-m", "kvtorch.coordinator", coord, "--host", HOST, "--port", "0",
                        "--job", "trial", "--pods", "2", "--config", config, "--manual",
                        *(["--resume"] if resume else []))
         log = root / f"{name}-coord.log"
@@ -90,14 +90,14 @@ def attempt(root, name, *, crash=False, resume=False):
             sock.bind((HOST, 0))
             endpoint = f"{HOST}:{sock.getsockname()[1]}"
         for i, directory in enumerate(dirs):
-            start(f"control-{i}", TUTORIAL / "control", directory, "--host", HOST,
+            start(f"control-{i}", "-m", "kvtorch.pod_control", directory, "--host", HOST,
                   "--port", port, "--job", "trial", "--pod", str(i))
         wait_for(lambda: all((d / "configured").exists() for d in dirs))
         for i, directory in enumerate(dirs):
             with connect(directory) as space:
                 assert read_config(space, "/configuration/") == json.loads(config.read_text())
             for local in range(cfg["workers_per_pod"]):
-                start(f"training-{i}-{local}", TUTORIAL / "training", directory, stores[i], endpoint, str(local))
+                start(f"training-{i}-{local}", TUTORIAL / "training/distributed_train.py", directory, stores[i], endpoint, str(local))
             checkpoint = start(f"checkpoint-{i}", TUTORIAL / "checkpoint", directory, stores[i])
         wait_for(lambda: all(reached(d, "ready", 1) for d in dirs))
         for directory in dirs:

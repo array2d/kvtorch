@@ -1,47 +1,24 @@
 # kvtorch
 
-**把 PyTorch 训练拆成能独立替换的组件，让训练组统一提交进度。** 数据加载器、推理服务、Agent、评分器和归档程序可以各有自己的仓库。它们通过 [KVSpace](https://github.com/array2d/kvspace) 读写带类型的配置和张量，无需互相导入代码。
+**Replace a PyTorch training component without rewriting the trainer.** Data loaders, agents, scorers and checkpoint writers can live in separate repositories. They share typed keys and tensor views through [KVSpace](https://github.com/array2d/kvspace).
 
-## 换掉评分器，训练代码一行不用改
+## Replace a DPO scorer
 
-DPO 偏好训练需要参考模型打分。数据、预处理和参考权重固定时，评分进程可以按样本 ID 查表，省去每轮重复推理。
+With fixed inputs and reference weights, score each example once. Replace the reference model with a lookup by sample ID. The [trainer](tutorial/5-dpo/) keeps the same code.
 
-[DPO 教程](tutorial/5-dpo/)把工作分给四组。
+| Role | Contract |
+|---|---|
+| Input | Publish IDs, images and preference pairs in order. |
+| Loss | Publish both log probabilities in that order, then advance `/reference/written`. |
+| Training | Compute the differentiable loss and publish weights, gradients, AdamW state and the input cursor together. |
+| State | Keep GPU memory alive and archive complete updates. |
 
-1. **Input** 写入第 n 批样本 ID、图像、优选标签和落选标签，发布 `/dataloader/written`。
-2. **Loss** 评分器按样本顺序写入优选和落选两组对数概率及策略步数，再发布 `/reference/written`。
-3. **Training** 读取同批输入和分数，计算 DPO 损失并反向传播。更换评分器时，键、类型、含义、顺序和发布时机须一致。
-4. **State** 的 `holder` 持有注册显存，`checkpoint` 独立归档已提交的训练状态和冻结的参考权重。
+In the [CPU experiment](docs/scorer.md), both scorers produced identical scores for 32 pairs, the same loss and identical values for all 20 model fields after one update.
 
-[CPU 对照实验](docs/scorer.md)先用冻结模型打分并缓存，再换成查表进程。固定输入和初始权重后，**32 对样本的分数、首步损失和更新后的 20 个模型状态字段逐项相等**。
+## Recover together
 
-## 四组分工如何复用
+If a trainer exits after microbatch 13, a surviving holder lets it resume at 14. If GPU memory is lost and the last archive covers batch 8, replay from 9.
 
-| 训练类型 | Training 更新谁 | Input 提供什么 | Loss 如何评价 | State 还要保留什么 |
-|---|---|---|---|---|
-| [监督微调](tutorial/3-finetune/) | 分类模型 | 图像和标签 | 交叉熵 | 数据顺序和种子 |
-| [蒸馏](tutorial/6-distill/) | 学生模型 | 图像 | 教师分数与 KL 散度 | 冻结的教师权重 |
-| [GRPO](tutorial/2-grpo/) | 策略 | 成组采样的动作 | 组内相对奖励 | 组大小和策略版本 |
-| [Agent RL](tutorial/7-agent-rl/) | 策略 | 模拟轨迹 | 逐步折扣奖励 | 轨迹重放所需的种子和步数 |
+On each pod, readers map registered tensors on the same GPU without copying. Archiving copies to host memory. Across pods, trainers use NCCL. The coordinator exchanges only metadata and commits a checkpoint once every pod confirms the same step.
 
-[查看 11 个教程与 10 种扩展设计](docs/roles.md#训练类型与四组分工)。各角色可独立部署。无梯度评分可拆出，可微损失留在训练组。
-
-## 谁决定恢复进度
-
-**只有训练组能推进 `/training/published`。** 它把权重、梯度、优化器状态和已消费批号一起发布。两份状态交替使用，读者用完旧版后才能复用旧槽。即使累积梯度中断，也能找回已完成的微批次。
-
-单机 GPU 训练已提交第 13 个微批次，最近的检查点只到第 8 个。
-
-- 训练组退出，`holder` 仍持有有效显存，整组重启后从第 **14** 批继续。
-- 显存丢失，在新目录恢复第 8 批的归档，从第 **9** 批重放。
-- 归档进程单独退出，训练继续，归档重启后再取完整状态。
-
-同卡可零拷贝读取注册张量，归档到主机仍需复制。
-
-[双机 16 卡实验](tutorial/11-multinode/)只同步配置、指令与回执。全员同一步归档才提交，张量通信由训练组负责。
-
-## CPU 验证
-
-按 [CPU 试跑](docs/start.md) 运行 `make build test-host`。测试在第 4 步发布前破坏待提交权重并强制退出，确认第 3 步仍可读，再逐字段比较续训和连续训练的结果。
-
-[张量与配置的键值布局](docs/state.md#用键和值共同描述训练数据) · [GPU 恢复](tutorial/1-ddp-vit/README.md#恢复) · [CUDA 测试](docs/start.md#构建与验证)
+[CPU quickstart](docs/start.md) · [10 tutorials by role](docs/roles.md) · [Two pods, 16 GPUs](docs/multinode.md) · [Typed keys and tensor lifetime](docs/state.md)

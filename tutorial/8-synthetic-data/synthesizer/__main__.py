@@ -1,12 +1,16 @@
+import os
 import sys
 
 import torch
 
+from kvtorch import cluster
 from kvtorch.kvspace import connect, exclusive, load_counter
 from kvtorch.kvtorch import scalars, write_ring
 
 
 def synthesize(directory):
+    if os.environ.get("KVTORCH_CLUSTER"):
+        return cluster.vision_input(directory, "synthesizer", "augment")
     with connect(directory) as kvspace:
         settings = scalars(kvspace, "/configuration/")
         model = scalars(kvspace, "/model/")
