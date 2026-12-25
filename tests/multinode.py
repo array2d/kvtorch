@@ -45,7 +45,11 @@ def attempt(root, name, *, crash=False, resume=False):
     coord = root / "coordinator"
     dirs = [root / str(i) / name for i in range(2)]
     stores = [d.parent / "archive" for d in dirs]
-    config = TUTORIAL / "config.json"
+    config = root / "config.json"
+    cfg = json.loads((TUTORIAL / "config.json").read_text())
+    cfg.update(workers_per_pod=2, hidden=[8, 8])
+    root.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps(cfg))
     children = {}
     deadline = time.monotonic() + 90
 
@@ -92,7 +96,8 @@ def attempt(root, name, *, crash=False, resume=False):
         for i, directory in enumerate(dirs):
             with connect(directory) as space:
                 assert read_config(space, "/configuration/") == json.loads(config.read_text())
-            start(f"training-{i}", TUTORIAL / "training", directory, stores[i], endpoint)
+            for local in range(cfg["workers_per_pod"]):
+                start(f"training-{i}-{local}", TUTORIAL / "training", directory, stores[i], endpoint, str(local))
             checkpoint = start(f"checkpoint-{i}", TUTORIAL / "checkpoint", directory, stores[i])
         wait_for(lambda: all(reached(d, "ready", 1) for d in dirs))
         for directory in dirs:
@@ -129,7 +134,8 @@ def attempt(root, name, *, crash=False, resume=False):
                     states.append({k: v.clone() for k, v in read_state(space, "training").items()})
         for fields in states[1:]:
             torch.testing.assert_close(fields, states[0], rtol=0, atol=0)
-        assert states[0]["optimizer.weight.step"].item() == 6
+        steps = [v.item() for k, v in states[0].items() if k.startswith("optimizer.") and k.endswith(".step")]
+        assert len(steps) == 6 and all(n == 6 for n in steps)
         print(f"PASS {name} config, manual commands, local and archived state agree", flush=True)
         return states[0]
     except BaseException:

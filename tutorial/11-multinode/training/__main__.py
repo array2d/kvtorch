@@ -1,10 +1,12 @@
-"""Training owns all tensor communication. One DDP worker per pod for this example."""
+"""One DDP process per GPU. Only the local leader publishes replicated state."""
+import math
 import sys
 from datetime import timedelta
 from pathlib import Path
 
 import torch
 import torch.distributed as dist
+from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 
 from kvtorch.config import read_config
@@ -14,14 +16,21 @@ from kvtorch.kvtorch import (
 )
 
 
-def train(run, archive, device):
-    with connect(run) as space:
-        cfg = read_config(space, "/configuration/")
-        job = read_config(space, "/job/")
-    if job["pod"] != dist.get_rank() or job["pods"] != dist.get_world_size():
-        raise ValueError("DDP topology differs from control membership")
+def create_model(cfg, device):
+    width = cfg["features"]
+    layers = []
+    for hidden in cfg.get("hidden", []):
+        layers.extend([nn.Linear(width, hidden, device=device), nn.GELU()])
+        width = hidden
+    output = nn.Linear(width, 1, device=device)
+    return nn.Sequential(*layers, output) if layers else output
+
+
+def train(run, archive, cfg, job, local_rank, device):
+    rank, world = dist.get_rank(), dist.get_world_size()
+    leader = local_rank == 0
     torch.manual_seed(cfg["seed"])
-    model = torch.nn.Linear(cfg["features"], 1, device=device)
+    model = create_model(cfg, device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["optimizer"]["lr"],
                             betas=tuple(cfg["optimizer"]["betas"]), foreach=False)
     scaler = torch.amp.GradScaler(device.type, enabled=False)
@@ -35,53 +44,79 @@ def train(run, archive, device):
             state = read_state(saved, "training")
             if state["step"].item() != step or state["consumed"].item() != step:
                 raise ValueError("local step differs from global manifest")
-            restore_adamw(model, opt, scaler, state)
+        restore_adamw(model, opt, scaler, state)
     else:
         initialize_adamw(model, opt)
         state = live_training_fields(model, opt, scaler, step=0, consumed=0, accumulated=0)
-    with connect(run / "live", create=True) as space:
-        reserve_state(space, "training", state, step, indexed=True)
+    if leader:
+        with connect(run / "live", create=True) as space:
+            reserve_state(space, "training", state, step, indexed=True)
     del state
-    network = DistributedDataParallel(model, device_ids=[device.index] if device.type == "cuda" else None)
-    with connect(run) as space:
-        store_counter(space, "/control/ready", 1)
-    print(f"rank={job['pod']} restored={step} backend={dist.get_backend()} device={device}", flush=True)
+    network = DistributedDataParallel(model, device_ids=[local_rank] if device.type == "cuda" else None)
+    if step and step < cfg["steps"]:
+        # This stateless MLP uses every parameter. Rebuild DDP's initial gradient
+        # buckets before the first real replay step, matching an uninterrupted run.
+        network(torch.zeros(1, cfg["features"], device=device)).sum().backward()
+        opt.zero_grad(set_to_none=True)
+    if leader:
+        with connect(run) as space:
+            store_counter(space, "/control/ready", 1)
+    print(f"rank={rank} world={world} restored={step} backend={dist.get_backend()} device={device} "
+          f"parameters={sum(p.numel() for p in model.parameters())} global_batch={world * cfg['batch']}",
+          flush=True)
     while step < cfg["steps"]:
         target = watch_reach(run, "/control/requested", step + 1)
         for n in range(step + 1, target + 1):
-            # The synthetic shard is deterministic for (seed, step, pod).
-            seed = cfg["seed"] + (n - 1) * job["pods"] + job["pod"]
+            # Generate a separate replayable shard for each global rank.
+            seed = cfg["seed"] + (n - 1) * world + rank
             generator = torch.Generator(device=device).manual_seed(seed)
             x = torch.randn(cfg["batch"], cfg["features"], generator=generator, device=device)
             opt.zero_grad(set_to_none=True)
-            loss = torch.nn.functional.mse_loss(network(x), x.sum(dim=1, keepdim=True))
+            loss = nn.functional.mse_loss(network(x), x.sum(dim=1, keepdim=True))
             loss.backward()
             opt.step()
-            fields = live_training_fields(model, opt, scaler, step=n, consumed=n, accumulated=0)
-            commit_state(run / "live", "training", n, fields)
+            # After the update each replica contributes to the same scalar metric.
+            metric = loss.detach()
+            dist.all_reduce(metric)
+            if leader:
+                mean_loss = (metric / world).item()
+                if not math.isfinite(mean_loss):
+                    raise ValueError("non-finite global loss")
+                fields = live_training_fields(model, opt, scaler, step=n, consumed=n, accumulated=0)
+                commit_state(run / "live", "training", n, fields)
+                print(f"pod={job['pod']} published={n} loss={mean_loss:.9g}", flush=True)
         watch_reach(run, "/control/committed", target)
         step = target
+    print(f"rank={rank} completed={step}", flush=True)
 
 
-if __name__ == "__main__":
-    run, archive, endpoint = sys.argv[1:]
+def main(run, archive, endpoint, local_rank=0):
     torch.set_num_threads(1)
     with connect(run) as space:
         job = read_config(space, "/job/")
-        backend = read_config(space, "/configuration/").get("backend", "gloo")
+        cfg = read_config(space, "/configuration/")
+    workers = cfg.get("workers_per_pod", 1)
+    if type(workers) is not int or not 0 <= local_rank < workers:
+        raise ValueError("invalid local rank or worker count")
+    rank = job["pod"] * workers + local_rank
+    backend = cfg.get("backend", "gloo")
     if backend == "nccl":
-        if not torch.cuda.is_available() or not dist.is_nccl_available():
-            raise RuntimeError("NCCL training requires a visible GPU and a PyTorch build with NCCL")
-        torch.cuda.set_device(0)
-        device = torch.device("cuda", 0)
+        if not dist.is_nccl_available() or torch.cuda.device_count() < workers:
+            raise RuntimeError("NCCL requires a visible GPU per worker and a PyTorch build with NCCL")
+        torch.cuda.set_device(local_rank)
+        device = torch.device("cuda", local_rank)
     elif backend == "gloo":
         device = torch.device("cpu")
     else:
         raise ValueError(f"unsupported training backend {backend!r}")
-    with exclusive(run, "training"):
-        dist.init_process_group(backend, init_method="tcp://" + endpoint, rank=job["pod"],
-                                world_size=job["pods"], timeout=timedelta(seconds=120))
+    with exclusive(run, f"training-{local_rank}"):
+        dist.init_process_group(backend, init_method="tcp://" + endpoint, rank=rank,
+                                world_size=job["pods"] * workers, timeout=timedelta(seconds=120))
         try:
-            train(Path(run), Path(archive), device)
+            train(run, archive, cfg, job, local_rank, device)
         finally:
             dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 0)

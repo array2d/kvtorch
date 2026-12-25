@@ -7,6 +7,9 @@ import tempfile
 import time
 from pathlib import Path
 
+from kvtorch.config import read_config
+from kvtorch.kvspace import connect
+
 
 def launch(args):
     args.root.mkdir(parents=True, exist_ok=True)
@@ -16,8 +19,8 @@ def launch(args):
     children = {}
     deadline = time.monotonic() + args.timeout
 
-    def start(role, *argv):
-        children[role] = subprocess.Popen([sys.executable, getattr(args, role), run, *argv])
+    def start(role, *argv, label=None):
+        children[label or role] = subprocess.Popen([sys.executable, getattr(args, role), run, *argv])
 
     def check():
         for role, child in children.items():
@@ -33,8 +36,13 @@ def launch(args):
               "--port", str(args.port))
         while not (run / "configured").exists():
             check()
+        with connect(run) as space:
+            workers = read_config(space, "/configuration/").get("workers_per_pod", 1)
+        if type(workers) is not int or workers < 1:
+            raise ValueError("workers_per_pod must be a positive integer")
         start("checkpoint", archive)
-        start("training", archive, args.ddp)
+        for local_rank in range(workers):
+            start("training", archive, args.ddp, str(local_rank), label=f"training-{local_rank}")
         while any(p.poll() != 0 for p in children.values()):
             check()
     finally:
