@@ -185,6 +185,14 @@ The following is the standalone [ViT tutorial](../tutorial/1-ddp-vit/) under the
 - The holder owns `/device`. Metrics contain mean reward and mean loss. With mixed precision, dynamic scaler fields are `scale` and `_growth_tracker`. Static fields are `backoff_factor`, `growth_factor` and `growth_interval`.
 - The checkpoint writer owns `checkpoint/space`. This standalone ViT archive contains `/configuration/`, `/model/` and `/training/`. Each training slot merges progress, model and gradients as host tensors. Archive `published` counts archive publications. The current slot's `consumed` identifies the recovery batch.
 
+### One writer per data key
+
+The tutorials assign one writer to each published data key. In DPO the scorer reads batch `n`, preserves its row order and publishes one pair of score vectors for that batch. The trainer applies the same partition to inputs and scores. A replacement scorer that finishes rows asynchronously must assemble the vectors in input order.
+
+For a future multi-producer queue, use an atomic fetch-and-add on a shared counter to claim an index `i`. Only its owner writes the payload under `/results/@uint64:{i}/`. Publish readiness for that index after writing all fields. A reader waiting for index 7 cannot infer that it is ready from the completion of index 8. If the index must match a particular input, assign it before dispatch or store the original sample ID with the result.
+
+This queue is a design option. The current counter helpers provide loads and stores. A separate load followed by a store cannot reserve a unique index across producers.
+
 ### Asynchronous checkpoints
 
 The standalone writer's `--interval` counts microbatches since the last archived `consumed` and defaults to 8. It selects the newest complete batch after each interval and always archives the final batch. Training can proceed without acknowledgement until a pinned slot needs reuse. Never combine weights from batch 8 with a cursor from batch 13.

@@ -1,13 +1,16 @@
+# Generated from tools/control_plane/coordinator.py and protocol.py by make sync-control.
 """Own the job's TCPStore and the sole global checkpoint manifest."""
 
 import argparse
 import fcntl
-import json
-import math
+from json import loads
 import os
-from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
+
+import json
+import math
+from datetime import timedelta
 
 from torch.distributed import TCPStore
 
@@ -71,7 +74,7 @@ class Control:
 
 
 def coordinate(args):
-    cfg = json.loads(args.config.read_text())
+    cfg = loads(args.config.read_text())
     steps = cfg["steps"]
     if args.pods < 1 or type(steps) is not int or steps < 1:
         raise ValueError("positive pod count and training steps required")
@@ -79,7 +82,7 @@ def coordinate(args):
     manifest = args.root / "latest.json"
     previous = dict(step=0, snapshot="initial")
     if args.resume:
-        saved = json.loads(manifest.read_text())
+        saved = loads(manifest.read_text())
         if saved["base"] != base:
             raise ValueError("job, topology or configuration changed")
         previous = saved["checkpoint"]

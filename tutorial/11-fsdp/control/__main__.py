@@ -1,15 +1,12 @@
+# Generated from tools/control_plane/control.py and protocol.py by make sync-control.
 """The only local role that accesses the cross-host control store."""
 
 import argparse
-import json
-import math
 import os
 import socket
-from datetime import timedelta
 from pathlib import Path
 
 import torch
-from torch.distributed import TCPStore
 
 from kvtorch.config import write_config
 from kvtorch.kvspace import (
@@ -24,27 +21,11 @@ from kvtorch.kvtorch import (
     write_tensor,
 )
 
+import json
+import math
+from datetime import timedelta
 
-def rank_root(pod, rank):
-    return f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
-
-
-def reserve_ranks(space, cfg, job):
-    pod = job["pod"]
-    ip = os.environ.get("POD_IP")
-    if not ip:
-        try:
-            ip = socket.gethostbyname(socket.gethostname())
-        except socket.gaierror:
-            ip = "127.0.0.1"
-    write_config(space, f"/pod/@uint32:{pod}/", {"ip": ip})
-    workers = cfg.get("workers_per_pod", 1)
-    for local in range(workers):
-        root = rank_root(pod, pod * workers + local)
-        write_tensor(space, root + "local", torch.tensor(local))
-        write_tensor(space, root + "sample", torch.full((cfg["batch"],), -1, dtype=torch.long))
-        write_tensor(space, root + "loss", torch.zeros(()))
-        write_tensor(space, root + "published", torch.zeros((), dtype=torch.uint64))
+from torch.distributed import TCPStore
 
 
 def _validate(value):
@@ -103,6 +84,28 @@ class Control:
         for pod, key in enumerate(keys):
             if encode(self.read(key)) != encode(dict(record, pod=pod)):
                 raise ValueError(f"unexpected receipt from pod {pod}")
+
+
+def rank_root(pod, rank):
+    return f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
+
+
+def reserve_ranks(space, cfg, job):
+    pod = job["pod"]
+    ip = os.environ.get("POD_IP")
+    if not ip:
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+        except socket.gaierror:
+            ip = "127.0.0.1"
+    write_config(space, f"/pod/@uint32:{pod}/", {"ip": ip})
+    workers = cfg.get("workers_per_pod", 1)
+    for local in range(workers):
+        root = rank_root(pod, pod * workers + local)
+        write_tensor(space, root + "local", torch.tensor(local))
+        write_tensor(space, root + "sample", torch.full((cfg["batch"],), -1, dtype=torch.long))
+        write_tensor(space, root + "loss", torch.zeros(()))
+        write_tensor(space, root + "published", torch.zeros((), dtype=torch.uint64))
 
 
 def run(args):

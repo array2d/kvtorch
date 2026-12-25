@@ -49,3 +49,12 @@ test-shards:
 .PHONY: test-inputs
 test-inputs:
 	$(PYTHON) tests/inputs.py
+
+.PHONY: sync-control check-control test-cpu
+sync-control:
+	$(PYTHON) tools/sync_control.py --write
+
+check-control:
+	$(PYTHON) tools/sync_control.py
+
+test-cpu: check-control test-host test-frozen test-shards test-multinode test-roles test-inputs

@@ -1,0 +1,55 @@
+name: CPU regression
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KVTORCH_DATA: ${{ github.workspace }}/datasets
+      PYTHONUNBUFFERED: "1"
+    defaults:
+      run:
+        working-directory: kvtorch
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: kvtorch
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check standalone control entry points
+        run: make check-control
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: array2d/kvspace
+          ref: 47b3c62076cbce435fd8b22ce22896798e05ac4c
+          path: kvspace
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: array2d/deepx-heap-cuda
+          ref: 5e50bfb39038f79c76993be9fd1d129467499bfb
+          path: deepx-heap-cuda
+          persist-credentials: false
+      - name: Build KVSpace and install CPU PyTorch
+        run: |
+          bash ../kvspace/ci/deps.sh
+          make build
+          python3 -m pip install numpy
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1 torchvision==0.22.1
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.KVTORCH_DATA }}/raw
+          key: verified-datasets-${{ hashFiles('kvtorch/tutorial/*/dataloader/__main__.py', 'kvtorch/tutorial/*/synthesizer/__main__.py', 'kvtorch/tutorial/10-host/training/distributed_train.py') }}
+      - name: Run CPU regression suite
+        run: make test-cpu
