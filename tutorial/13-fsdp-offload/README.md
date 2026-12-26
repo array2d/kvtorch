@@ -4,6 +4,8 @@ Keep sharded weights, gradients and AdamW moments in host memory with `CPUOffloa
 
 The default configuration uses 19,208,704 parameters for a quick restart test. The separate [100B configuration](100b.json) runs one update at full width and depth. See [memory sizing and measured results](../../docs/fsdp.md#the-100b-run) before selecting it.
 
+Each trainer stages its rows in the attempt directory under `pending/{snapshot}/rank-{rank}/space`. The checkpoint process validates and renames the complete directory into the archive. Keep both paths on one filesystem. The parameter keys hold float32 master weights. See [offline repartitioning](../../docs/fsdp.md#changing-the-number-of-pods).
+
 ## Run on two pods
 
 Use the [environment setup](../../docs/multinode.md#prepare-each-machine) in each terminal. On each pod, download and verify [Mary Shelley, *Frankenstein*](https://www.gutenberg.org/ebooks/84) from Project Gutenberg. The [loader](dataloader/) publishes the file bytes in local KVSpace. The [trainer](training/) predicts the next byte. The [checkpoint worker](checkpoint/) checks every local shard before acknowledging the pod. These three directories can be deployed independently.
@@ -28,7 +30,7 @@ Compare a rank's digest with the same rank in a replay. Each rank owns different
 
 ## Run the 100B profile
 
-Check host RAM and storage first. The large profile omits the optional `deterministic` setting. Allow more than 604 GB of free local disk per pod for a single snapshot. Use a new job and the same environment on both machines. This run consumes 8,192 target bytes. It tests whether one update fits in memory.
+Check host RAM and storage first. The large profile omits the optional `deterministic` setting. Allow more than 705 GB of free local disk per pod for a single snapshot. Use a new job and the same environment on both machines. This run consumes 8,192 target bytes. It tests whether one update fits in memory.
 
 ```sh
 job=trial-shelley-100b
@@ -71,6 +73,8 @@ run/space
 
 run/input/space
 └── input/tokens
+
+run/pending/{snapshot}/rank-{rank}/space → archive/{snapshot}/rank-{rank}/space
 
 archive/{snapshot}/index/space
 └── checkpoint/

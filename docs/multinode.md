@@ -98,7 +98,7 @@ python3 "$t/launch" "$root/pod-$pod" --roles "$t" --host "$host" \
 
 Each role can be checked out independently. The launcher starts processes under `--roles`. Override paths with `--control /repos/controller` or options such as `--training /repos/trainer` or `--reference /repos/scorer`. Roles share the local mount and locks. The holder, sampler, archiver and local training leader also need the same visible GPU 0, user and network namespace.
 
-The coordinator prints `global checkpoint=1 pods=2` and then `global checkpoint=2 pods=2`. For interactive control, replace `--targets 1 2` with `--manual` and enter increasing step numbers through the final step. The group waits between requests. The store timeout defaults to 120 seconds. Override it on the coordinator and both launchers with `--store-timeout`. The launcher defaults to a 180-second total deadline, adjustable with `--timeout`.
+The coordinator prints `global checkpoint=1 pods=2` and then `global checkpoint=2 pods=2`. For interactive control, replace `--targets 1 2` with `--manual` and enter increasing step numbers through the final step. Publication waits between requests. Tutorials 11–13 can compute one update ahead of publication. The store timeout defaults to 120 seconds. Override it on the coordinator and both launchers with `--store-timeout`. The launcher defaults to a 180-second total deadline, adjustable with `--timeout`.
 
 ## Inspect a run
 

@@ -4,6 +4,8 @@ Start with FSDP2's default `Shard(0)` layout. A 1,536 × 512 QKV projection give
 
 This baseline keeps FP32 parameter shards, gradients and AdamW moments on GPU. FSDP2 gathers BF16 weights for computation and reduces gradients in FP32. The model has 19,208,704 parameters. Each rank owns 1,200,544.
 
+Each trainer stages its rows in the attempt directory under `pending/{snapshot}/rank-{rank}/space`. The checkpoint process validates and renames the complete directory into the archive. Keep both paths on one filesystem. The parameter keys hold float32 master weights. See [offline repartitioning](../../docs/fsdp.md#changing-the-number-of-pods).
+
 ## Run on two pods
 
 Use the [environment setup](../../docs/multinode.md#prepare-each-machine) in each terminal. On each pod, download and verify [Lewis Carroll, *Alice's Adventures in Wonderland*](https://www.gutenberg.org/ebooks/11) from Project Gutenberg. The [loader](dataloader/) publishes the file bytes in local KVSpace. The [trainer](training/) predicts the next byte. The [checkpoint worker](checkpoint/) checks every local shard before acknowledging the pod. These three directories can be deployed independently.
@@ -46,6 +48,8 @@ run/space
 
 run/input/space
 └── input/tokens
+
+run/pending/{snapshot}/rank-{rank}/space → archive/{snapshot}/rank-{rank}/space
 
 archive/{snapshot}/index/space
 └── checkpoint/

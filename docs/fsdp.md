@@ -22,14 +22,26 @@ These examples use PyTorch 2.7 FSDP2 and NCCL on a fixed one-dimensional mesh. T
 
 A DDP pod can save a complete replica from its leader. In FSDP every rank owns a distinct part of the model. Losing one rank's file leaves the job without a complete checkpoint.
 
-1. At a requested optimizer step, each trainer writes its local DTensor views and FP32 moments to a fresh `archive/{snapshot}/rank-{rank}/space`. Saving does not gather a full model. Writing the archive copies the local bytes. Input readers map the same local corpus.
-2. A typed key such as `/parameter/blocks/@uint32:0/qkv/weight/@uint32:3` identifies block 0 and shard 3. The matching `/layout/.../@uint32:3/shape` stores the global shape as an int64 vector. `start` gives the first global row. XValue metadata records the local shape and dtype. For uneven splits the last chunk may be shorter. Empty shards are rejected.
-3. Each rank publishes after closing its shard. The independent checkpoint worker checks every expected rank, snapshot, step, offset, shape, dtype and field size. It records the local rank list in `index/space`. The pod then acknowledges the target. The coordinator commits only after all pods acknowledge the same snapshot.
+1. At a requested optimizer step, each trainer writes its float32 master weights, gradients in their working precision and float32 moments to a fresh `pending/{snapshot}/rank-{rank}/space` under the attempt directory. Saving does not gather a full model. Staging still copies the local bytes synchronously. Input readers map the same local corpus.
+2. A typed key such as `/parameter/blocks/@uint32:0/qkv/weight/@uint32:3` identifies block 0 and shard 3. The matching `/layout/.../@uint32:3/shape` stores the global shape as an int64 vector. `start` gives the first global row. XValue metadata records the local shape and dtype. For uneven splits the last chunk may be shorter. Ranks with no rows omit that tensor and still publish their step.
+3. Each rank publishes after closing its shard. The independent checkpoint worker checks every expected rank, snapshot, step, offset, shape, dtype and field size. It records the local rank list in `index/space` and atomically renames the staged directory to `archive/{snapshot}` on the same filesystem. Training can compute one more update while validation runs. Publication of that update waits for the next request. The pod then acknowledges the target. The coordinator commits only after all pods acknowledge the same snapshot.
 4. On restart the [global manifest](multinode.md#resume-and-failure-boundaries) selects the snapshot. Each rank validates and restores its own parameters and moments. All parameters use the common AdamW step. Checkpoints are at update boundaries, so archived gradients remain available for inspection and are cleared before the next batch. The seed and step reproduce the next input window.
 
-The examples require the same data, job, world size, rank mapping and configuration after restart. They provide no elastic resharding or remote archive replication. Keep the manifest and all shards on storage that survives the failures you intend to recover from. An ephemeral volume can disappear with its pod.
+### Changing the number of pods
+
+For a direct restart, preserve the data, job, configuration and rank mapping. Start a fresh job when switching from the old bfloat16 weight archive to float32 master weights.
+
+For offline conversion, make the committed manifest at `$root/control/latest.json` and every `$root/pod-N/archive` visible on one machine. Use a fresh destination. Keep the same workers per pod and choose a new rank count of at least two that divides the original global batch.
+
+```sh
+python3 tests/inspect_shards.py "$root" --reshard "$newroot" --pods 1
+```
+
+The converter copies intersecting rows into one destination rank at a time and publishes the new manifest last. Resume the same job with `--resume --config "$newroot/config.json"`, the new pod count, `$newroot/control` and each corresponding `$newroot/pod-N`. The global sample order is preserved. Floating-point reduction order can change. Converting at the original pod count also creates a separate copy. Place it on independent storage before a failure. A missing source rank stops conversion. There is no automatic replication.
 
 ## The 100B run
+
+Table 13 and Figure 4 describe the earlier bfloat16 archive at commit `01075a4`. Current sizing appears below.
 
 We ran [100b.json](../tutorial/13-fsdp-offload/100b.json) on two pods with eight 80 GiB A800 GPUs each, PyTorch 2.7.0 and CUDA 12.6. The 80-block causal decoder has width 10,240, 80 heads and a 256-byte vocabulary. Each rank trained on one 512-byte window from *Frankenstein*. The group completed one forward pass, backward pass, AdamW update and globally committed checkpoint.
 
@@ -60,8 +72,8 @@ python3 tutorial/13-fsdp-offload/training --plan tutorial/13-fsdp-offload/100b.j
 ```
 
 - FP32 parameters, gradients and two FP32 AdamW moments cost 16 bytes per element, or **93.76 GiB per rank** here. BF16 computation alone leaves these persistent allocations unchanged.
-- Storing block weights and gradients in BF16 reduces those blocks to 12 bytes per element. Embeddings, final normalization, output head and both optimizer moments stay FP32. The total falls to **70.32 GiB per rank**. Each update temporarily converts one shard to FP32, runs PyTorch AdamW and rounds back. With no persistent master weights for the BF16 blocks, small updates can round away.
-- A 70.32 GiB payload leaves little margin on an 80 GiB GPU. The tested configuration uses CPU offload, activation recomputation and one window per rank. Allow host RAM for all eight shards per pod, pinned memory, staging, file cache and runtime overhead. The test hosts each had approximately 2 TiB of RAM. Budget over 604 GB of additional disk space per pod **per retained checkpoint**.
+- With bfloat16 blocks, working weights and gradients each cost two bytes. Float32 master weights and both moments cost twelve more. The live payload remains **93.76 GiB per rank**. The archive omits the derived working weights and stores **1,409,477,017,600 bytes** across 16 ranks.
+- Allow over 705 GB of disk space per eight-rank pod per snapshot, plus headroom for staging and metadata. With CPU offload, budget host memory for eight live shards, pinned buffers, file cache and runtime overhead. These figures come from the planner. The revised model has not been run at this scale.
 - Adding GPUs can reduce persistent state per GPU. If a single gathered block still exceeds device capacity, use smaller wrapping units or tensor parallelism. Long contexts may also require smaller microbatches or context parallelism. Those parallel modes require different ownership rules.
 
 ## Verify a run

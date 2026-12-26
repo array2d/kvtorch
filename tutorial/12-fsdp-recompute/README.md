@@ -2,7 +2,9 @@
 
 FSDP2 divides persistent training state across ranks. Activations still grow with local batch and sequence length. This decoder uses 512-byte windows and non-reentrant activation checkpointing around each Transformer block. Backward reruns block computations to release saved activations earlier.
 
-Block parameters and their gradient shards use BF16 in memory and in the archive. Embeddings, final normalization, output weights and AdamW moments stay FP32. The optimizer updates one local tensor in FP32 and rounds the result back to its storage type. There is no persistent master copy for BF16 weights. Small updates may round away.
+AdamW accumulates small updates in float32 master weights. Each update refreshes the bfloat16 working weights. The archive keeps the master weights, bfloat16 block gradients and float32 moments.
+
+Each trainer stages its rows in the attempt directory under `pending/{snapshot}/rank-{rank}/space`. The checkpoint process validates and renames the complete directory into the archive. Keep both paths on one filesystem. The parameter keys hold float32 master weights. See [offline repartitioning](../../docs/fsdp.md#changing-the-number-of-pods).
 
 This configuration has 19,405,312 parameters. Each rank owns 1,212,832. To isolate recomputation costs, toggle `fsdp.recompute` in a copy of this configuration and use a fresh job with the same sequence length.
 
@@ -48,6 +50,8 @@ run/space
 
 run/input/space
 └── input/tokens
+
+run/pending/{snapshot}/rank-{rank}/space → archive/{snapshot}/rank-{rank}/space
 
 archive/{snapshot}/index/space
 └── checkpoint/

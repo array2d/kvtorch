@@ -11,7 +11,7 @@ KVSpace allocates and addresses local shared memory. A request to save step 400 
 | Record | Writer | Readers and scope |
 |---|---|---|
 | Job configuration, membership and restore version | Coordinator | Every pod materializes a local copy |
-| Sequence, target step and snapshot name | Coordinator | All pods stop at one optimizer boundary |
+| Sequence, target step and snapshot name | Coordinator | All pods archive the same optimizer boundary |
 | Saved receipt | Pod controller | Coordinator validates each member |
 | Committed snapshot | Coordinator | All pods recover from the same manifest |
 | Samples, model, gradients, optimizer and GPU handles | Local components | Local KVSpace and training replicas |

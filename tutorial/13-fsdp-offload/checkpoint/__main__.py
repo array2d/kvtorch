@@ -38,9 +38,7 @@ def bounds(rows, rank, world):
     if not 0 <= rank < world or rows < 1:
         raise ValueError("invalid shard geometry")
     size = (rows + world - 1) // world
-    start = rank * size
-    if start >= rows:
-        raise ValueError("empty shards are unsupported, reduce the world size")
+    start = min(rows, rank * size)
     return start, min(size, rows - start)
 
 
@@ -60,7 +58,8 @@ def record(job, cfg, snapshot, step, rank):
 def layout(shapes, rank, world):
     for name, shape in shapes.items():
         start, count = bounds(shape[0], rank, world)
-        yield name, start, (count, *shape[1:])
+        if count:
+            yield name, start, (count, *shape[1:])
 
 
 KINDS = ("parameter", "gradient", "optimizer/exp_avg", "optimizer/exp_avg_sq")
@@ -70,7 +69,7 @@ def field_dtype(cfg, kind, name):
     dtype = cfg["fsdp"]["block_dtype"]
     if dtype not in ("float32", "bfloat16"):
         raise ValueError(f"unsupported block dtype {dtype}")
-    if name.startswith("blocks.") and kind in ("parameter", "gradient"):
+    if name.startswith("blocks.") and kind == "gradient":
         return getattr(torch, dtype)
     return torch.float32
 
@@ -150,16 +149,18 @@ def checkpoint(run, archive):
         while step < cfg["steps"]:
             step = watch_reach(run, "/control/requested", step + 1)
             snapshot = f"{job['session']}-{step}"
+            pending = run / "pending" / snapshot
             for rank in range(first, first + workers):
                 key = rank_root(job["pod"], rank) + "published"
                 if watch_reach(run, key, step) != step:
                     raise ValueError("rank missed checkpoint boundary")
                 meta = record(job, cfg, snapshot, step, rank)
-                with connect(directory(archive, snapshot, rank)) as saved:
+                with connect(directory(run / "pending", snapshot, rank)) as saved:
                     validate(saved, meta, shapes)
-            with connect(archive / snapshot / "index", create=True) as index:
+            with connect(pending / "index", create=True) as index:
                 write_config(index, "/checkpoint/", dict(snapshot=snapshot, step=step, pod=job["pod"],
                                                         ranks=list(range(first, first + workers))))
+            pending.rename(archive / snapshot)
             with connect(run) as space:
                 store_counter(space, "/control/saved", step)
             print(f"validated {workers} shards at step={step}", flush=True)

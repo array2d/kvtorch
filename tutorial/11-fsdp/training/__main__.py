@@ -72,9 +72,7 @@ def bounds(rows, rank, world):
     if not 0 <= rank < world or rows < 1:
         raise ValueError("invalid shard geometry")
     size = (rows + world - 1) // world
-    start = rank * size
-    if start >= rows:
-        raise ValueError("empty shards are unsupported, reduce the world size")
+    start = min(rows, rank * size)
     return start, min(size, rows - start)
 
 
@@ -94,7 +92,8 @@ def record(job, cfg, snapshot, step, rank):
 def layout(shapes, rank, world):
     for name, shape in shapes.items():
         start, count = bounds(shape[0], rank, world)
-        yield name, start, (count, *shape[1:])
+        if count:
+            yield name, start, (count, *shape[1:])
 
 
 KINDS = ("parameter", "gradient", "optimizer/exp_avg", "optimizer/exp_avg_sq")
@@ -104,7 +103,7 @@ def field_dtype(cfg, kind, name):
     dtype = cfg["fsdp"]["block_dtype"]
     if dtype not in ("float32", "bfloat16"):
         raise ValueError(f"unsupported block dtype {dtype}")
-    if name.startswith("blocks.") and kind in ("parameter", "gradient"):
+    if name.startswith("blocks.") and kind == "gradient":
         return getattr(torch, dtype)
     return torch.float32
 
@@ -204,17 +203,15 @@ def plan(cfg, world):
     shapes = schema(cfg)
     if world < 2:
         raise ValueError("at least two ranks required")
+    total = sum(math.prod(shape) for shape in shapes.values())
+    snapshot = sum(math.prod(shape) * sum(field_dtype(cfg, kind, name).itemsize for kind in KINDS)
+                   for name, shape in shapes.items())
     local = [sum(math.prod(shape) for _, _, shape in layout(shapes, rank, world))
              for rank in range(world)]
-    total = sum(math.prod(shape) for shape in shapes.values())
     if sum(local) != total:
         raise ValueError("shards do not cover the model")
-    sizes = {name: sum(field_dtype(cfg, kind, name).itemsize for kind in KINDS)
-             for name in shapes}
-    state_bytes = [sum(math.prod(shape) * sizes[name] for name, _, shape in layout(shapes, rank, world))
-                   for rank in range(world)]
     return dict(parameters=total, world=world, largest_rank_elements=max(local),
-                state_bytes_per_largest_rank=max(state_bytes), snapshot_bytes=sum(state_bytes),
+                state_bytes_per_largest_rank=max(local) * 16, snapshot_bytes=snapshot,
                 state_device="cpu" if cfg["fsdp"]["cpu_offload"] else "cuda")
 
 
@@ -234,7 +231,7 @@ def build(cfg, rank, local, *, initialize=True):
     with torch.device("meta"):
         model = Decoder(**cfg["decoder"])
     for block in model.blocks:
-        block.to(dtype=field_dtype(cfg, "parameter", "blocks."))
+        block.to(dtype=field_dtype(cfg, "gradient", "blocks."))
         fully_shard(block, **options)
     fully_shard(model, **options)
     model.to_empty(device="cpu" if offload else device)
@@ -264,27 +261,34 @@ def local_view(tensor, rank, world):
 
 
 class ShardAdamW:
-    """Update one local shard at a time in FP32. Keep only moments in FP32 between steps."""
-
     def __init__(self, model, rank, world, step, lr):
         self.model, self.rank, self.world, self.lr = model, rank, world, lr
         self.fields = {}
         self.steps = {}
+        self.local_parameters = {}
         for name, p in model.named_parameters():
             local = local_view(p, rank, world)
-            self.fields["parameter", name] = local
+            if local.numel() == 0:
+                continue
+            self.local_parameters[name] = local
+            self.fields["parameter", name] = local.float()
             self.steps[name] = torch.tensor(float(step))
             for kind in ("optimizer/exp_avg", "optimizer/exp_avg_sq"):
                 self.fields[kind, name] = torch.zeros_like(local, dtype=torch.float32)
 
     @torch.no_grad()
+    def refresh(self):
+        for name, weight in self.local_parameters.items():
+            weight.copy_(self.fields["parameter", name])
+
+    @torch.no_grad()
     def update(self):
-        for name, p in self.model.named_parameters():
-            weight = self.fields["parameter", name]
+        for name, weight in self.local_parameters.items():
+            p = self.model.get_parameter(name)
             if local_view(p, self.rank, self.world).data_ptr() != weight.data_ptr():
                 raise RuntimeError("FSDP replaced a local shard")
             grad = local_view(p.grad, self.rank, self.world)
-            work = weight.float()
+            work = self.fields["parameter", name]
             adamw([work], [grad.float()], [self.fields["optimizer/exp_avg", name]],
                   [self.fields["optimizer/exp_avg_sq", name]], [], [self.steps[name]],
                   foreach=False, amsgrad=False, beta1=0.9, beta2=0.999, lr=self.lr,
@@ -295,8 +299,8 @@ class ShardAdamW:
     def snapshot(self, step):
         if any(s.item() != step for s in self.steps.values()):
             raise ValueError("expected all AdamW parameters to advance together")
-        return self.fields | {("gradient", name): local_view(p.grad, self.rank, self.world)
-                              for name, p in self.model.named_parameters()}
+        return self.fields | {("gradient", name): local_view(self.model.get_parameter(name).grad, self.rank, self.world)
+                              for name in self.local_parameters}
 
 
 def batches(run, cfg, world):
@@ -327,40 +331,41 @@ def run_steps(run, archive, cfg, job, rank, local, world):
         snapshot = job["restore"]["snapshot"]
         meta = record(job, cfg, snapshot, step, rank)
         restore_shard(directory(archive, snapshot, rank), meta, shapes,
-                             opt.fields)
+                      opt.fields)
+        opt.refresh()
     dist.barrier(device_ids=[local])
     if local == 0:
         with connect(run) as space:
             store_counter(space, "/control/ready", 1)
     print(f"rank={rank} local_elements={owned} global={sizing['parameters']} restored={step}", flush=True)
+    target = watch_reach(run, "/control/requested", step + 1) if step < cfg["steps"] else step
     while step < cfg["steps"]:
-        target = watch_reach(run, "/control/requested", step + 1)
-        while step < target:
-            sample = order[step, rank]
-            tokens = windows[sample].to(device=local, dtype=torch.long)
-            model.zero_grad(set_to_none=True)
-            logits = model(tokens[:, :-1], cfg["fsdp"]["recompute"])
-            loss = F.cross_entropy(logits.float().flatten(0, 1), tokens[:, 1:].flatten())
-            if local == 0:
-                print(f"forward step={step+1} local_loss={loss.item():.8f}", flush=True)
-            loss.backward()
-            opt.update()
-            step += 1
-            metric = loss.detach().clone()
-            dist.all_reduce(metric)
-            if not math.isfinite(metric.item()):
-                raise ValueError("non-finite loss")
-            if local == 0:
-                print(f"updated step={step} global_loss={metric.item()/world:.8f}", flush=True)
-            if step == target:
-                snapshot = f"{job['session']}-{step}"
-                meta = record(job, cfg, snapshot, step, rank)
-                write_shard(directory(archive, snapshot, rank), meta, shapes,
-                                   opt.snapshot(step))
-            report(run, local, step, sample, loss, job["pod"])
-            if local == 0:
-                print(f"published={step} loss={metric.item()/world:.8f}", flush=True)
-        watch_reach(run, "/control/committed", step)
+        sample = order[step, rank]
+        tokens = windows[sample].to(device=local, dtype=torch.long)
+        model.zero_grad(set_to_none=True)
+        logits = model(tokens[:, :-1], cfg["fsdp"]["recompute"])
+        loss = F.cross_entropy(logits.float().flatten(0, 1), tokens[:, 1:].flatten())
+        if local == 0:
+            print(f"forward step={step+1} local_loss={loss.item():.8f}", flush=True)
+        loss.backward()
+        opt.update()
+        step += 1
+        metric = loss.detach().clone()
+        dist.all_reduce(metric)
+        if not math.isfinite(metric.item()):
+            raise ValueError("non-finite loss")
+        if local == 0:
+            print(f"updated step={step} global_loss={metric.item()/world:.8f}", flush=True)
+        if step > target:
+            target = watch_reach(run, "/control/requested", step)
+        if step == target:
+            snapshot = f"{job['session']}-{step}"
+            meta = record(job, cfg, snapshot, step, rank)
+            write_shard(directory(run / "pending", snapshot, rank), meta, shapes,
+                        opt.snapshot(step))
+        report(run, local, step, sample, loss, job["pod"])
+        if local == 0:
+            print(f"published={step} loss={metric.item()/world:.8f}", flush=True)
     print(f"rank={rank} complete peak_allocated={torch.cuda.max_memory_allocated()}", flush=True)
 
 
