@@ -113,7 +113,8 @@ def train(run, archive, local, rank, world):
     dist.all_gather_object(copies, digest)
     if len(set(copies)) != 1:
         raise ValueError("different pod caches")
-    source = batches(run, cache, ids, cfg, rank, local)
+    occupancy = []
+    source = batches(run, cache, ids, cfg, rank, local, occupancy)
     torch.manual_seed(cfg["seed"])
     torch.use_deterministic_algorithms(True)
     torch.backends.cudnn.benchmark = cfg.get("autotune", False)
@@ -250,6 +251,17 @@ def train(run, archive, local, rank, world):
     graphs = torch._dynamo.utils.counters["stats"]["unique_graphs"]
     if graphs != 1:
         raise RuntimeError("expected one compiled graph per rank")
+    if VARIANT == "cpp":
+        slots = int(cfg.get("ring_slots", 16)) if "source_height" in cfg else 2
+        depth = torch.tensor(occupancy[warmup:-1], device="cuda", dtype=torch.int64)
+        counters = torch.stack((depth.sum(), (depth == 0).sum(), (depth == slots).sum()))
+        dist.all_reduce(counters)
+        count = world * measured
+        if rank == 0 and count:
+            total_depth, empty, full = counters.tolist()
+            print("RING", json.dumps(dict(mean_ready=total_depth / count, empty=empty,
+                                          full=full, observations=count, slots=slots,
+                                          reused_batches=max(0, total - start - slots))), flush=True)
     if rank == 0:
         # Each convolution contributes forward and weight gradient. Only the first
         # has no input gradient. Count the nominal dense 3x3 padded footprint.

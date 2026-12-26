@@ -52,7 +52,9 @@ Keep `world × batch ≤ 375` to avoid duplicate training clips within an update
 
 The same roles decode 1080p and 2160p H.264 sources when the configuration adds `source_height`, `source_frames` (32 or 64) and `dataset` set to `hd-{height}-{frames}`. Caches live under `$KVTORCH_DATA` and are prepared once per pod with `benchmarks/video_hd/prepare.py`. Build `benchmarks/video_hd/build/hd.so` on each pod and point `HD_DECODER_LIBRARY` at it. `decode_threads` sets how many C++ decode lanes each GPU runs; `ring_slots` sets the ring depth. The default ring depth for HD profiles is 16, and the trainer maps slot `n % ring_slots`.
 
-A 16-lane, 16-slot ring matches or exceeds the native PyTorch NVDEC DataLoader on every prepared profile at `steps=10, warmup=3, batch=8`. See `benchmarks/video_hd/threaded.py` for the PyAV multi-thread comparison on the same queues.
+The published 32-lane trial scheduled only eleven batches in sixteen slots. To exercise reuse, run `make test-video-reuse` on one GPU with the CUDA heap library available. For a sustained decoding comparison use 2,000 steps, 32 warmup steps and identical ring depths across producers. Choose a positive lane count dividing the batch size for the PyAV comparison in `benchmarks/video_hd/threaded.py`. The trainer reports `RING` with the mean ready count and empty and full observations before waiting on timed batches across ranks. Reuse counts training batches beyond the first fill per rank, including warmup.
+
+Run `make test-video-compare` on an idle GPU for a separate small-model comparison. After a 200-step native warmup, three trials rotate through local input with PyTorch saves, shared input with PyTorch saves, and shared input with KVSpace saves. Each run performs 2,000 updates and rebuilds the model and optimizer every 200 steps. The check compares final state digests. The timed interval includes serialization and restoration and excludes producer startup. Device memory is sampled at save boundaries and includes other processes. The allocator peak covers the trainer only. This workload uses generated inputs and synchronous saves.
 
 ## KVSpace keys
 

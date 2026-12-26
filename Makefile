@@ -68,12 +68,18 @@ test-distributed-compute:
 test-benchmark:
 	$(PYTHON) tests/benchmark.py
 
-.PHONY: test-video test-video-ring
+.PHONY: test-video test-video-ring test-video-reuse test-video-compare
 test-video:
 	$(PYTHON) tests/video.py
 
 test-video-ring:
-	$(PYTHON) tests/video_ring.py
+	LD_LIBRARY_PATH="$(HEAP_LIBRARY):$$LD_LIBRARY_PATH" $(PYTHON) tests/video_ring.py
+
+test-video-reuse:
+	LD_LIBRARY_PATH="$(HEAP_LIBRARY):$$LD_LIBRARY_PATH" $(PYTHON) tests/video_ring.py --synthetic
+
+test-video-compare:
+	LD_LIBRARY_PATH="$(HEAP_LIBRARY):$$LD_LIBRARY_PATH" $(PYTHON) tests/video_ring.py --compare
 
 .PHONY: figures
 figures:

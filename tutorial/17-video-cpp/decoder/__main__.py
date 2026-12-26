@@ -21,7 +21,7 @@ class Queue(C.Structure):
     _fields_ = [(name, C.c_void_p) for name in ("ids", "frames", "targets", "published", "consumed")]
 
 
-def run_decoder(run, stack):
+def run_decoder(run, stack, producer=None):
     with connect(run) as space:
         cfg = read_config(space, "/configuration/")
         job = read_config(space, "/job/")
@@ -41,6 +41,8 @@ def run_decoder(run, stack):
     roots = [f"/input/rank/@uint32:{job['pod'] * workers + i}/" for i in range(workers)]
     devices = []
     slots = int(cfg.get("ring_slots", 16)) if "source_height" in cfg else 2
+    if not 2 <= slots <= 32:
+        raise ValueError("expected 2 to 32 ring slots")
     shape = (slots, batch, 9, 180, 320)
     with connect(Path(os.environ["KVTORCH_DATA"]) / cfg["dataset"]) as cache:
         targets = _value(cache, "/video/target")
@@ -81,18 +83,17 @@ def run_decoder(run, stack):
             devices.append((allocation, labels))
             for key in ("published", "consumed"):
                 write_tensor(space, root + key, torch.zeros((), dtype=torch.uint64))
-    library = Path(__file__).resolve().parent / "build/decode.so"
     extra = []
     if "source_height" in cfg:
         height, length = cfg["source_height"], cfg["source_frames"]
         if height not in (1080, 2160) or length not in (32, 64) or cfg["dataset"] != f"hd-{height}-{length}":
             raise ValueError("invalid HD profile")
-        library = Path(os.environ["HD_DECODER_LIBRARY"])
-        extra = [height, length, cfg.get("decode_threads", 1)]
-    lib = C.CDLL(str(library))
-    lib.decode.argtypes = [C.c_char_p, C.c_void_p, C.c_void_p, C.POINTER(Queue), C.c_int, C.c_int, C.c_int]
-    lib.decode.argtypes += [C.c_int] * len(extra)
-    lib.decode.restype = C.c_int
+        extra = [height, length, cfg.get("decode_threads", 1), slots]
+    if producer is None:
+        library = os.environ["HD_DECODER_LIBRARY"] if extra else Path(__file__).resolve().parent / "build/decode.so"
+        producer = C.CDLL(str(library)).decode
+        producer.argtypes = [C.c_char_p, C.c_void_p, C.c_void_p, C.POINTER(Queue)] + [C.c_int] * (3 + len(extra))
+        producer.restype = C.c_int
     with connect(run / "input") as space, connect(Path(os.environ["KVTORCH_DATA"]) / cfg["dataset"]) as cache:
         packets, offsets = (_value(cache, "/video/" + key) for key in ("packets", "offsets"))
         if (
@@ -128,7 +129,7 @@ def run_decoder(run, stack):
             pointer(shared[root + "consumed"]),
         )
     (run / "input-ready").touch()
-    if lib.decode(
+    if producer(
         cfg["decoder"].encode(),
         pointer(source["packets"]),
         pointer(source["offsets"]),
@@ -137,7 +138,6 @@ def run_decoder(run, stack):
         rows,
         batch,
         *extra,
-        *( [slots] if extra else [] ),
     ):
         raise RuntimeError("native video decode failed")
 

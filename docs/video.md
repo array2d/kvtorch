@@ -66,6 +66,8 @@ The trainer reported 4,760 MiB on both sides through `torch.cuda.max_memory_allo
 
 **Limits of the comparison.** The [decoder](../tutorial/17-video-cpp/decoder/__main__.py) schedules ten training batches and one validation batch. Eleven batches fit in sixteen slots. No slot must be reused during the trial. The native loader also has sixteen outstanding prefetch positions. Both designs can therefore prepare the entire schedule ahead of demand. Sustained throughput requires a longer run with repeated slot reuse and observations of `published − consumed`.
 
+A separate synthetic check on one RTX 2060 used two processes and 16 slots for 2,000 batches. The consumer checked every integer after borrowing each slot, including 1,984 reuses. This checks ordering and slot lifetime only. It measures no decoding or training throughput.
+
 An earlier two-slot configuration with one decode thread per GPU reached 164 clips/s at 2160p with 64 frames. The later configuration changed ring depth, scheduling across batches, CUDA contexts and frame synchronization together. The comparison cannot assign the change to ring depth alone.
 
 ## Build against the PyAV wheel

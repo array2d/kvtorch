@@ -68,7 +68,7 @@ def decode(cache, ids, cfg, local):
         raise RuntimeError("extra frames")
 
 
-def batches(run, cache, ids, cfg, rank, local):
+def batches(run, cache, ids, cfg, rank, local, occupancy=None):
     from concurrent.futures import ThreadPoolExecutor
 
     stream = decode(cache, ids, cfg, local)

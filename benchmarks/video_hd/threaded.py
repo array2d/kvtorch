@@ -14,7 +14,7 @@ import torch
 
 
 def decode(
-    codec, packets, offsets, queues, workers, rows, batch, height, length, lanes
+    codec, packets, offsets, queues, workers, rows, batch, height, length, lanes, slots
 ):
     if lanes < 1 or batch % lanes:
         raise ValueError("one disjoint stripe per lane required")
@@ -49,7 +49,7 @@ def decode(
         q = queues[device]
         ids = (C.c_int64 * (rows * batch)).from_address(q.ids)
         for row in range(rows):
-            while load(q.consumed, 2) + 2 <= row:
+            while load(q.consumed, 2) + slots <= row:
                 if stop.wait(0.0001):
                     return
             for sample in range(lane, batch, lanes):
@@ -57,7 +57,7 @@ def decode(
                 start = (320 if clip >= 375 else 0) + (
                     clip % 375 % (320 // length)
                 ) * length
-                dst = q.frames + ((row % 2) * batch + sample) * 9 * pixels
+                dst = q.frames + ((row % slots) * batch + sample) * 9 * pixels
                 for t in range(length):
                     if stop.is_set():
                         return

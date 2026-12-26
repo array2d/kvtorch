@@ -15,7 +15,7 @@ from kvtorch.kvtorch import _device_views, _value
 VARIANT = "cpp"
 
 
-def batches(run, cache, ids, cfg, rank, local):
+def batches(run, cache, ids, cfg, rank, local, occupancy=None):
     root = f"/input/rank/@uint32:{rank}/"
     with connect(run / "input") as space:
         if not torch.equal(_value(space, root + "ids"), ids):
@@ -45,12 +45,15 @@ def batches(run, cache, ids, cfg, rank, local):
     store.restype = None
     ready = C.c_uint64.from_buffer(mapped["published"])
     done = C.c_uint64.from_buffer(mapped["consumed"])
-    slots = int(cfg.get("ring_slots", 16)) if "source_height" in cfg else 2
 
     @contextmanager
     def borrow(n):
-        while load(C.byref(ready), 2) <= n:
+        published = load(C.byref(ready), 2)
+        if occupancy is not None:
+            occupancy.append(published - n)
+        while published <= n:
             time.sleep(0.0001)
+            published = load(C.byref(ready), 2)
         yield frames[n % slots]
         # The current stream includes backward reads of the borrowed slot.
         event = torch.cuda.current_stream().record_event()
