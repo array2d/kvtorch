@@ -11,6 +11,8 @@ These roles describe responsibilities. One process can serve several roles, and 
 - **Loss** defines the objective. Detached outputs such as teacher logits, rewards, reference scores and offline advantages can come from independent workers. Differentiable terms stay in the trainer's autograd graph. Publishing a loss scalar alone cannot transport that graph to another process.
 - **State** manages storage lifetime and recovery. The `holder` initializes the layout and holds registered GPU memory. The `checkpoint` process archives complete publications. In a cluster, a coordinator commits one snapshot across all pods.
 
+For a task graph with explicit placement, shared tensor references and worker retry, see [18 · Distributed compute](../tutorial/18-distributed-compute/).
+
 ## Training methods
 
 The first seventeen rows link to runnable examples. Start with the CPU quickstart. The other sixteen support [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.

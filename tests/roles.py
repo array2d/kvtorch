@@ -42,6 +42,10 @@ def check_all():
     for example in (ROOT / "tutorial").iterdir():
         if example.is_dir() and example.name != "__pycache__":
             assert not example.is_symlink() and example.name.split("-")[0].isdigit(), example
+            if (example / "main.py").is_file():
+                assert list(example.rglob("*.py")) == [example / "main.py"], example
+                check_imports(example)
+                continue
             for source in example.rglob("*.py"):
                 if source == example / "__init__.py" and not source.read_text().strip():
                     continue

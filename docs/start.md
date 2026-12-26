@@ -38,13 +38,14 @@ The first read prints `published 3` and the first AdamW moment of layer 0's weig
 
 ## Core package
 
-The `kvtorch` wheel contains the [five storage and tensor modules](state.md#implementation). Each tutorial ships its own executable role directories. Run the quickstart trainer and reader directly. For distributed examples, copy just the roles you deploy and point the [launcher](multinode.md#launch) at their paths. The coordinator takes a separate JSON configuration.
+The `kvtorch` wheel contains the [five storage and tensor modules](state.md#implementation). Each training tutorial ships its own executable role directories. Run the quickstart trainer and reader directly. For distributed training, copy just the roles you deploy and point the [launcher](multinode.md#launch) at their paths. The coordinator takes a separate JSON configuration.
 
 ## Test more roles
 
 After CPU setup, install `torchvision==0.22.1` and run `make test-cpu` for the full CPU suite. GitHub Actions runs it on pull requests and pushes to `main`. The suite checks the generated control roles, standalone imports, real inputs, host training, frozen weights, shard recovery and loopback Gloo. CUDA and NCCL tests require separate GPU runs.
 
 - `make test-video` checks [video benchmark](video.md) results and trainer parity. The optional `make test-video-ring` uses NVDEC on one GPU.
+- `make test-distributed-compute` runs [tutorial 18](../tutorial/18-distributed-compute/) with two local nodes and kills one worker midway through its first output.
 - `make test-benchmark` checks the independent engines, token windows and FLOP count on CPU. See the [16-GPU comparison](benchmark.md) to run tutorials 14 and 15.
 - `make test-shards` checks the [FSDP2](fsdp.md) archive layout, byte estimates and BF16 update rules on CPU. Tutorials 11–13 use BF16-capable GPUs and NCCL for training.
 - `make test-multinode` simulates two pods over loopback with CPU/Gloo. It tests configuration, interrupted saves and recovery from a common checkpoint.

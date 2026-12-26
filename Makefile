@@ -58,7 +58,11 @@ sync-control:
 check-control:
 	$(PYTHON) tools/sync_control.py
 
-test-cpu: test-video test-benchmark check-control test-host test-frozen test-shards test-multinode test-roles test-inputs
+test-cpu: test-distributed-compute test-video test-benchmark check-control test-host test-frozen test-shards test-multinode test-roles test-inputs
+
+.PHONY: test-distributed-compute
+test-distributed-compute:
+	$(PYTHON) tutorial/18-distributed-compute/main.py --crash
 
 .PHONY: test-benchmark
 test-benchmark:
