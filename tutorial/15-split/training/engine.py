@@ -13,16 +13,9 @@ from torch.distributed.algorithms.ddp_comm_hooks.default_hooks import bf16_compr
 from torch.nn import functional as F
 from torch.nn.parallel import DistributedDataParallel
 
-from kvtorch.config import read_config, write_config
-from kvtorch.keys import field_path
-from kvtorch.kvspace import connect, published_number, store_counter, watch_reach
-from kvtorch.kvtorch import (
-    _value,
-    live_training_fields,
-    read_state,
-    restore_adamw,
-    write_tensor,
-)
+from kvtorch.config import read_config
+from kvtorch.kvspace import connect, next_step
+from kvtorch.kvtorch import publish_rank_step, register_replica
 
 
 class Block(nn.Module):
@@ -72,17 +65,17 @@ def reduce_max(values):
     return tensor.tolist()
 
 
-def run_training(run, archive, load, finish, variant):
+def run_training(run, load):
     local, rank, world = (int(os.environ[k]) for k in ("LOCAL_RANK", "RANK", "WORLD_SIZE"))
     torch.cuda.set_device(local)
     dist.init_process_group("nccl", timeout=timedelta(seconds=900))
     try:
-        train(run, archive, load, finish, variant, local, rank, world)
+        train(run, load, local, rank, world)
     finally:
         dist.destroy_process_group()
 
 
-def train(run, archive, load, finish, variant, local, rank, world):
+def train(run, load, local, rank, world):
     with connect(run) as space:
         cfg = read_config(space, "/configuration/")
         job = read_config(space, "/job/")
@@ -103,36 +96,18 @@ def train(run, archive, load, finish, variant, local, rank, world):
     if cfg["deterministic"]:
         torch.use_deterministic_algorithms(True)
     torch.manual_seed(cfg["seed"])
-    model = Decoder(cfg).cuda()
-    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], fused=True)
-    scaler = torch.amp.GradScaler("cuda", enabled=False)
-    if start:
-        restore = job["restore"]
-        with connect(archive / restore["snapshot"]) as saved:
-            expected = dict(job=job["job"], pods=job["pods"], pod=pod, config=cfg, **restore)
-            if read_config(saved, "/checkpoint/") != expected or published_number(saved, "training") != start:
-                raise ValueError("wrong snapshot")
-            state = read_state(saved, "training")
-        if state["step"].item() != start or state["consumed"].item() != start * accum:
-            raise ValueError("checkpoint cursor mismatch")
-        restore_adamw(model, opt, scaler, state)
-        del state
-    # Compile the loss and decoder before wrapping. Keep collectives and storage outside the graph.
+    model = Decoder(cfg)
+    opt = register_replica(run, model, local, cfg["lr"], start)
     torch._dynamo.config.optimize_ddp = False
     compiled = torch.compile(model, backend="inductor", fullgraph=True, dynamic=False)
     ddp = DistributedDataParallel(
         compiled,
         device_ids=[local],
-        gradient_as_bucket_view=True,
         broadcast_buffers=False,
         bucket_cap_mb=cfg["bucket_mb"],
     )
     if cfg["bf16_reduce"]:
         ddp.register_comm_hook(None, bf16_compress_hook)
-    if local == 0:
-        archive.mkdir(parents=True, exist_ok=True)
-        with connect(run) as space:
-            store_counter(space, "/control/ready", 1)
     dist.barrier(device_ids=[local])
     torch.cuda.synchronize()
     if start == total:
@@ -142,67 +117,36 @@ def train(run, archive, load, finish, variant, local, rank, world):
     targets = []
     elapsed = checkpoint_seconds = 0.0
     measured = 0
-    step = start
     wall = time.perf_counter()
-    while step < total:
-        target = watch_reach(run, "/control/requested", step + 1)
-        if not step < target <= total:
-            raise ValueError("invalid checkpoint target")
-        targets.append(target)
-        first_measured = max(step, start + warmup)
-        for n in range(step, target):
-            if n == first_measured:
-                torch.cuda.synchronize()
-                dist.barrier(device_ids=[local])
-                torch.cuda.synchronize()
-                before = time.perf_counter()
-            opt.zero_grad(set_to_none=True)
-            for micro in range(accum):
-                batch = data[n * accum + micro].long()
-                with ddp.no_sync() if micro + 1 < accum else nullcontext():
-                    with torch.autocast("cuda", dtype=torch.bfloat16):
-                        loss = ddp(batch[:, :-1], batch[:, 1:]) / accum
-                    loss.backward()
-                    losses[n - start].add_(loss.detach())
-            opt.step()
+    for number in range(start, total):
+        waiting = time.perf_counter()
+        next_step(run)
+        checkpoint_seconds += time.perf_counter() - waiting
+        if number == start + warmup:
+            dist.barrier(device_ids=[local])
+            torch.cuda.synchronize()
+        before = time.perf_counter()
+        opt.zero_grad(set_to_none=False)
+        for micro in range(accum):
+            batch = data[number * accum + micro].long()
+            with ddp.no_sync() if micro + 1 < accum else nullcontext():
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    loss = ddp(batch[:, :-1], batch[:, 1:]) / accum
+                loss.backward()
+                losses[number - start].add_(loss.detach())
+        opt.step()
         torch.cuda.synchronize()
-        if target > first_measured:
+        if number >= start + warmup:
             elapsed += time.perf_counter() - before
-            measured += target - first_measured
-        if not torch.isfinite(losses[step - start : target - start]).all():
-            raise RuntimeError("non-finite loss")
-        if not torch._dynamo.utils.counters["stats"]["unique_graphs"]:
-            raise RuntimeError("no compiled graph executed")
-        save_begin = time.perf_counter()
-        snapshot = f"{job['session']}-{target}"
-        if local == 0:
-            fields = live_training_fields(
-                model, opt, scaler, step=target, consumed=target * accum, accumulated=0
-            )
-            with connect(archive / (snapshot + ".pending"), create=True) as saved:
-                write_config(
-                    saved,
-                    "/checkpoint/",
-                    dict(
-                        job=job["job"], pod=pod, pods=job["pods"], config=cfg, snapshot=snapshot, step=target
-                    ),
-                )
-                # The snapshot is immutable. Only the published slot needs storage.
-                root = f"/training/slot/@uint8:{target % 2}/"
-                for name, tensor in fields.items():
-                    write_tensor(saved, root + field_path(name), tensor)
-                write_tensor(saved, "/training/published", torch.tensor(target, dtype=torch.uint64))
-            del fields
-        root = f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
-        with connect(run) as space:
-            _value(space, root + "sample").copy_(offsets[target * accum - 1])
-            _value(space, root + "loss").copy_(losses[target - start - 1])
-            store_counter(space, root + "published", target)
-        if local == 0 and finish is not None:
-            finish(run, archive, job, cfg, target)
-        watch_reach(run, "/control/committed", target)
-        checkpoint_seconds += time.perf_counter() - save_begin
-        step = target
+            measured += 1
+        if publish_rank_step(run, local, number + 1, offsets[(number + 1) * accum - 1],
+                             losses[number - start], pod):
+            targets.append(number + 1)
+    waiting = time.perf_counter()
+    next_step(run)
+    checkpoint_seconds += time.perf_counter() - waiting
+    if not torch._dynamo.utils.counters["stats"]["unique_graphs"]:
+        raise RuntimeError("no compiled graph executed")
     end = time.perf_counter()
     graphs = torch._dynamo.utils.counters["stats"]["unique_graphs"]
     times = reduce_max([elapsed, checkpoint_seconds, end - wall, torch.cuda.max_memory_allocated(), graphs])
@@ -211,7 +155,7 @@ def train(run, archive, load, finish, variant, local, rank, world):
         tokens = world * cfg["batch"] * cfg["length"] * accum
         rate = tokens * measured / times[0] if measured else 0
         result = dict(
-            variant=variant,
+            variant="split",
             targets=targets,
             gpu=torch.cuda.get_device_name(),
             torch_version=torch.__version__,

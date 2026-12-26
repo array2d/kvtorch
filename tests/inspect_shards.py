@@ -25,9 +25,10 @@ def inspect(run, full=False, workers=1):
     world = job["pods"] * cfg["workers_per_pod"]
     first = job["pod"] * cfg["workers_per_pod"]
     ranks = list(range(first, first + cfg["workers_per_pod"]))
-    shards = importlib.import_module(f"tutorial.{example}.training.__main__")
+    shards = importlib.import_module(f"tutorial.{example}.checkpoint.__main__")
     shapes = shards.schema(cfg)
-    _, order = shards.batches(run, cfg, world)
+    training = importlib.import_module(f"tutorial.{example}.training.__main__")
+    _, order = training.batches(run, cfg, world)
     assert order.unique().numel() == order.numel()
     archive = run.parents[1] / "archive"
     snapshot = f"{job['session']}-{step}"
@@ -83,7 +84,7 @@ def reshard(source, destination, pods):
     example = config["tutorial"]
     if example not in ("11-fsdp", "12-fsdp-recompute", "13-fsdp-offload"):
         raise ValueError(example)
-    shards = importlib.import_module(f"tutorial.{example}.training.__main__")
+    shards = importlib.import_module(f"tutorial.{example}.checkpoint.__main__")
     shapes = shards.schema(config)
     snapshot, step = token["snapshot"], token["step"]
     if not snapshot or Path(snapshot).name != snapshot or snapshot == "..":

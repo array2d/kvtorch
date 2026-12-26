@@ -6,6 +6,8 @@
 
 We ask whether moving input preparation and checkpoint acceptance changes throughput inside the timed training loop. The comparison uses KVSpace on both sides. It cannot measure the incremental cost of adopting KVSpace in a native PyTorch job.
 
+The measurements and Table 9 describe the implementation at `56adf7e`. Current tutorial 15 maps parameters, persistent gradients and AdamW state into registered GPU storage. The checkpoint worker copies the frozen replica. Each update synchronizes before publication. The two launchers now measure different storage and synchronization paths. Rerun both before comparing performance.
+
 ## Experimental design
 
 **Table 9.** Responsibilities in execution order. Both layouts keep the optimizer in the trainer.

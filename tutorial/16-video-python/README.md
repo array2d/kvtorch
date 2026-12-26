@@ -42,6 +42,10 @@ The default high-load run uses `torch.compile` with Inductor, 512 channels and 1
 
 Keep `world × batch ≤ 375` to avoid duplicate training clips within an update. For validation, `eval_batch` defaults to `batch` and must satisfy `eval_batch ≤ batch` and `world × eval_batch ≤ 75`. The high-load profile scores four held-out clips per GPU. Padding in the last slot is excluded from PSNR. Set `peak_tflops` to the dense BF16 peak per device for MFU on other hardware.
 
+## Pausing at a common step
+
+The launcher runs the storage holder as `checkpoint --hold` and starts a separate archive worker. The local training leader publishes parameter shapes and strides. The holder allocates CUDA storage and restores the last globally committed state before the first update. Every trainer reads the boolean `/control/checkpointing` before starting another update. The worker waits for every rank at the same requested step and copies the frozen state to the archive. The controller opens the gate for the next agreed target.
+
 ## KVSpace keys
 
 Braces indicate alternatives and repeated entries. Each pod has a local cache, an attempt directory and an archive.
@@ -61,9 +65,18 @@ run
   /configuration/{eval_batch,peak_tflops,autotune}    high-load profile
   /job/{job,pod,pods,session}
   /job/restore/{snapshot,step}
-  /control/{ready,requested,saved,committed}
+  /control/{ready,requested,checkpointing,saved,committed}
   /pod/@uint32:{pod}/ip
   /pod/@uint32:{pod}/rank/@uint32:{global_rank}/{local,sample,loss,published}
+
+run/model
+  /layout/{path}    parameter shape and stride
+  /device/ready
+  /source and /state_sha256    video source and final model digests
+
+run/replica-{local}
+  /live/{parameter,gradient}/{path}
+  /live/optimizer/{path}/{step,exp_avg,exp_avg_sq}
 
 archive/{snapshot}
   /source/sha256

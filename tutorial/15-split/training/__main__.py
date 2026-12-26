@@ -19,4 +19,4 @@ def load(run, cfg, rank, world):
 
 
 if __name__ == "__main__":
-    run_training(Path(sys.argv[1]), Path(sys.argv[2]), load, None, "split")
+    run_training(Path(sys.argv[1]), load)

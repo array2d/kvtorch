@@ -118,6 +118,7 @@ def run(args):
     with connect(args.run, create=True) as space:
         write_config(space, "/configuration/", spec["config"])
         write_config(space, "/job/", {k: v for k, v in spec.items() if k != "config"} | {"pod": args.pod})
+        write_tensor(space, "/control/checkpointing", torch.tensor(start < spec["config"]["steps"]))
         reserve_ranks(space, spec["config"], dict(spec, pod=args.pod))
         for key in ("requested", "saved", "committed", "ready"):
             path = f"/control/{key}"
@@ -136,6 +137,7 @@ def run(args):
                 or token["snapshot"] != f"{session}-{target}"):
             raise ValueError("invalid checkpoint request")
         with connect(args.run) as space:
+            space.xvalue("/control/checkpointing").body[0] = 0
             store_counter(space, "/control/requested", target)
         watch_reach(args.run, "/control/saved", target)
         with connect(args.run) as space:
@@ -145,6 +147,8 @@ def run(args):
         if link.read(prefix + "/committed") != token:
             raise ValueError("wrong global commit")
         with connect(args.run) as space:
+            if target == spec["config"]["steps"]:
+                space.xvalue("/control/checkpointing").body[0] = 0
             store_counter(space, "/control/committed", target)
         link.publish(f"{prefix}/observed/{args.pod}", dict(token, pod=args.pod))
         start = target

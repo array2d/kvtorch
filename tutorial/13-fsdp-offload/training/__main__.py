@@ -16,21 +16,18 @@ from torch.nn import functional as F
 from torch.optim.adamw import adamw
 from torch.utils.checkpoint import checkpoint as recompute
 
-from kvtorch.config import read_config, write_config
+from kvtorch.config import read_config
 from kvtorch.keys import field_path
 from kvtorch.kvspace import (
-    LANGTYPE,
     connect,
     exclusive,
     inline_value,
     store_counter,
-    watch_reach,
+    next_step,
 )
 from kvtorch.kvtorch import (
-    _value,
-    copy_tensor,
-    encode_langtype,
-    write_tensor,
+    publish_rank_step,
+    live_tensors,
 )
 
 
@@ -46,27 +43,6 @@ def settings(run):
         return read_config(space, "/configuration/"), read_config(space, "/job/")
 
 
-def rank_root(pod, rank):
-    return f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
-
-
-def report(run, local, number, sample, loss, pod=None):
-    value = loss.detach().float().item()
-    if not math.isfinite(value):
-        raise ValueError("non-finite rank loss")
-    rank = dist.get_rank()
-    if pod is None:
-        pod = rank // int(os.environ["LOCAL_WORLD_SIZE"])
-    root = rank_root(pod, rank)
-    # Readers use the same local connection lock. Publish only after all fields are ready.
-    with connect(run) as space:
-        if _value(space, root + "local").item() != local:
-            raise ValueError("local rank mismatch")
-        _value(space, root + "sample").copy_(sample)
-        _value(space, root + "loss").fill_(value)
-        store_counter(space, root + "published", number)
-
-
 def bounds(rows, rank, world):
     """PyTorch Shard(0) follows torch.chunk, including a possible short last chunk."""
     if not 0 <= rank < world or rows < 1:
@@ -78,15 +54,6 @@ def bounds(rows, rank, world):
 
 def shard_key(kind, name, rank):
     return f"/{kind}/{field_path(name)}/@uint32:{rank}"
-
-
-def directory(archive, snapshot, rank):
-    return Path(archive) / snapshot / f"rank-{rank}"
-
-
-def record(job, cfg, snapshot, step, rank):
-    return dict(job=job["job"], pod=job["pod"], pods=job["pods"], rank=rank,
-                config=cfg, snapshot=snapshot, step=step)
 
 
 def layout(shapes, rank, world):
@@ -108,52 +75,13 @@ def field_dtype(cfg, kind, name):
     return torch.float32
 
 
-def write_shard(path, meta, shapes, tensors):
-    """Copy only the current rank's local tensors directly into KVSpace bodies."""
-    rank = meta["rank"]
-    world = meta["pods"] * meta["config"]["workers_per_pod"]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with connect(path, create=True) as space:
-        write_config(space, "/checkpoint/", meta)
-        for name, start, shape in layout(shapes, rank, world):
-            root = shard_key("layout", name, rank)
-            write_tensor(space, root + "/shape", torch.tensor(shapes[name], dtype=torch.int64))
-            write_tensor(space, root + "/start", torch.tensor(start))
-            for kind in KINDS:
-                value = tensors[kind, name]
-                if tuple(value.shape) != shape or value.dtype != field_dtype(meta["config"], kind, name):
-                    raise ValueError(f"invalid local tensor {kind} {name}")
-                write_tensor(space, shard_key(kind, name, rank), value)
-        write_tensor(space, "/training/published", torch.tensor(meta["step"], dtype=torch.uint64))
-
-
-def validate(space, meta, shapes):
-    """Inspect headers only. The checkpoint process never builds a model replica."""
-    if (read_config(space, "/checkpoint/") != meta or
-            _value(space, "/training/published").item() != meta["step"]):
-        raise ValueError("checkpoint identity or publication mismatch")
-    rank = meta["rank"]
-    world = meta["pods"] * meta["config"]["workers_per_pod"]
-    for name, start, shape in layout(shapes, rank, world):
-        root = shard_key("layout", name, rank)
-        if (tuple(_value(space, root + "/shape").tolist()) != tuple(shapes[name])
-                or _value(space, root + "/start").item() != start):
-            raise ValueError(f"wrong shard offset or global shape for {name}")
-        for kind in KINDS:
-            value = inline_value(space, shard_key(kind, name, rank))
-            dtype = field_dtype(meta["config"], kind, name)
-            if (value.get_attr(LANGTYPE) != encode_langtype(shape, dtype)
-                    or value.body_length != dtype.itemsize * torch.Size(shape).numel()):
-                raise ValueError(f"invalid field {kind} {name}")
-
-
-@torch.no_grad()
-def restore_shard(path, meta, shapes, destinations):
-    with connect(path) as space:
-        validate(space, meta, shapes)
-        for (kind, name), target in destinations.items():
-            key = shard_key(kind, name, meta["rank"])
-            copy_tensor(key, target, _value(space, key))
+def live_fields(run, cfg, shapes, rank, world, writable):
+    paths = {(kind, name): shard_key(kind, name, rank)
+             for name, _, shape in layout(shapes, rank, world) for kind in KINDS}
+    device = "cpu" if cfg["fsdp"]["cpu_offload"] else rank % cfg["workers_per_pod"]
+    with connect(run / f"rank-{rank}") as kvspace:
+        views = live_tensors(kvspace, paths.values(), device, writable)
+    return {key: views[path] for key, path in paths.items()}
 
 
 class Block(nn.Module):
@@ -215,7 +143,7 @@ def plan(cfg, world):
                 state_device="cpu" if cfg["fsdp"]["cpu_offload"] else "cuda")
 
 
-def build(cfg, rank, local, *, initialize=True):
+def build(cfg, local, fields):
     from torch.distributed.fsdp import (
         CPUOffloadPolicy,
         MixedPrecisionPolicy,
@@ -227,28 +155,32 @@ def build(cfg, rank, local, *, initialize=True):
     options = dict(reshard_after_forward=True, mp_policy=MixedPrecisionPolicy(
         param_dtype=torch.bfloat16, reduce_dtype=torch.float32))
     if offload:
-        options["offload_policy"] = CPUOffloadPolicy(pin_memory=True)
+        options["offload_policy"] = CPUOffloadPolicy(pin_memory=False)
     with torch.device("meta"):
         model = Decoder(**cfg["decoder"])
     for block in model.blocks:
         block.to(dtype=field_dtype(cfg, "gradient", "blocks."))
         fully_shard(block, **options)
     fully_shard(model, **options)
-    model.to_empty(device="cpu" if offload else device)
-    if not initialize:
-        return model
-    # Initialize unique local rows. No device ever materializes the full model.
-    torch.manual_seed(cfg["seed"] + rank)
-    with torch.no_grad():
-        for p in model.parameters():
-            if p.ndim == 1:
-                p.to_local().fill_(1)
-            else:
-                rows = p.to_local()
-                # Initialize one local shard at a time, including CPU-offloaded models.
-                values = torch.empty_like(rows, device=device, dtype=torch.float32)
-                rows.copy_(values.normal_(std=1 / math.sqrt(cfg["decoder"]["width"])))
+    bind_fields(model, fields, "cpu" if offload else device)
     return model
+
+
+def bind_fields(model, fields, device):
+    from torch.distributed.tensor import DTensor
+
+    def shard(parameter, tensor):
+        return DTensor(tensor, parameter._spec, requires_grad=False)
+
+    parameters = {}
+    for name, parameter in model.named_parameters():
+        shape = parameter.to_local().shape
+        weight = fields["parameter", name] if shape.numel() else torch.empty(shape, device=device)
+        parameters[name] = shard(parameter, weight.to(parameter.dtype))
+    model.load_state_dict(parameters, assign=True)
+    for name, parameter in model.named_parameters():
+        if parameter.to_local().numel():
+            parameter.grad = shard(parameter, fields["gradient", name])
 
 
 def local_view(tensor, rank, world):
@@ -261,46 +193,26 @@ def local_view(tensor, rank, world):
 
 
 class ShardAdamW:
-    def __init__(self, model, rank, world, step, lr):
+    def __init__(self, model, rank, world, step, lr, fields):
         self.model, self.rank, self.world, self.lr = model, rank, world, lr
-        self.fields = {}
-        self.steps = {}
-        self.local_parameters = {}
-        for name, p in model.named_parameters():
-            local = local_view(p, rank, world)
-            if local.numel() == 0:
-                continue
-            self.local_parameters[name] = local
-            self.fields["parameter", name] = local.float()
-            self.steps[name] = torch.tensor(float(step))
-            for kind in ("optimizer/exp_avg", "optimizer/exp_avg_sq"):
-                self.fields[kind, name] = torch.zeros_like(local, dtype=torch.float32)
-
-    @torch.no_grad()
-    def refresh(self):
-        for name, weight in self.local_parameters.items():
-            weight.copy_(self.fields["parameter", name])
+        self.fields = fields
+        self.steps = {name: torch.tensor(float(step)) for kind, name in fields if kind == "parameter"}
 
     @torch.no_grad()
     def update(self):
-        for name, weight in self.local_parameters.items():
-            p = self.model.get_parameter(name)
-            if local_view(p, self.rank, self.world).data_ptr() != weight.data_ptr():
-                raise RuntimeError("FSDP replaced a local shard")
-            grad = local_view(p.grad, self.rank, self.world)
-            work = self.fields["parameter", name]
-            adamw([work], [grad.float()], [self.fields["optimizer/exp_avg", name]],
-                  [self.fields["optimizer/exp_avg_sq", name]], [], [self.steps[name]],
+        for name, step in self.steps.items():
+            parameter = self.model.get_parameter(name)
+            gradient = self.fields["gradient", name]
+            if local_view(parameter.grad, self.rank, self.world).data_ptr() != gradient.data_ptr():
+                raise RuntimeError("FSDP replaced a registered gradient")
+            master = self.fields["parameter", name]
+            adamw([master], [gradient.float()], [self.fields["optimizer/exp_avg", name]],
+                  [self.fields["optimizer/exp_avg_sq", name]], [], [step],
                   foreach=False, amsgrad=False, beta1=0.9, beta2=0.999, lr=self.lr,
                   weight_decay=0.01, eps=1e-8, maximize=False)
-            if work is not weight:
-                weight.copy_(work)
-
-    def snapshot(self, step):
-        if any(s.item() != step for s in self.steps.values()):
-            raise ValueError("expected all AdamW parameters to advance together")
-        return self.fields | {("gradient", name): local_view(self.model.get_parameter(name).grad, self.rank, self.world)
-                              for name in self.local_parameters}
+            working = local_view(parameter, self.rank, self.world)
+            if working.data_ptr() != master.data_ptr():
+                working.copy_(master)
 
 
 def batches(run, cfg, world):
@@ -315,34 +227,29 @@ def batches(run, cfg, world):
     return tokens.unfold(0, length + 1, length), order
 
 
-def run_steps(run, archive, cfg, job, rank, local, world):
+def run_steps(run, cfg, job, rank, local, world):
     shapes = schema(cfg)
     sizing = plan(cfg, world)
     windows, order = batches(run, cfg, world)
     step = job["restore"]["step"]
-    model = build(cfg, rank, local, initialize=not step)
+    fields = live_fields(run, cfg, shapes, rank, world, True)
+    model = build(cfg, local, fields)
     owned = sum(local_view(p, rank, world).numel() for p in model.parameters())
     if owned != sum(math.prod(s) for _, _, s in layout(shapes, rank, world)):
         raise ValueError("unexpected parameter count")
     if local == 0:
         print(f"shards ready, storage={sizing['state_device']} block_dtype={cfg['fsdp']['block_dtype']}", flush=True)
-    opt = ShardAdamW(model, rank, world, step, cfg["lr"])
-    if step:
-        snapshot = job["restore"]["snapshot"]
-        meta = record(job, cfg, snapshot, step, rank)
-        restore_shard(directory(archive, snapshot, rank), meta, shapes,
-                      opt.fields)
-        opt.refresh()
+    opt = ShardAdamW(model, rank, world, step, cfg["lr"], fields)
     dist.barrier(device_ids=[local])
     if local == 0:
         with connect(run) as space:
             store_counter(space, "/control/ready", 1)
     print(f"rank={rank} local_elements={owned} global={sizing['parameters']} restored={step}", flush=True)
-    target = watch_reach(run, "/control/requested", step + 1) if step < cfg["steps"] else step
     while step < cfg["steps"]:
+        next_step(run)
         sample = order[step, rank]
         tokens = windows[sample].to(device=local, dtype=torch.long)
-        model.zero_grad(set_to_none=True)
+        model.zero_grad(set_to_none=False)
         logits = model(tokens[:, :-1], cfg["fsdp"]["recompute"])
         loss = F.cross_entropy(logits.float().flatten(0, 1), tokens[:, 1:].flatten())
         if local == 0:
@@ -356,20 +263,13 @@ def run_steps(run, archive, cfg, job, rank, local, world):
             raise ValueError("non-finite loss")
         if local == 0:
             print(f"updated step={step} global_loss={metric.item()/world:.8f}", flush=True)
-        if step > target:
-            target = watch_reach(run, "/control/requested", step)
-        if step == target:
-            snapshot = f"{job['session']}-{step}"
-            meta = record(job, cfg, snapshot, step, rank)
-            write_shard(directory(run / "pending", snapshot, rank), meta, shapes,
-                        opt.snapshot(step))
-        report(run, local, step, sample, loss, job["pod"])
+        publish_rank_step(run, local, step, sample, loss, job["pod"])
         if local == 0:
             print(f"published={step} loss={metric.item()/world:.8f}", flush=True)
     print(f"rank={rank} complete peak_allocated={torch.cuda.max_memory_allocated()}", flush=True)
 
 
-def train(run, archive, local):
+def train(run, local):
     cfg, job = settings(run)
     world = job["pods"] * cfg["workers_per_pod"]
     rank = job["pod"] * cfg["workers_per_pod"] + local
@@ -381,7 +281,7 @@ def train(run, archive, local):
     with exclusive(run, f"training-{local}"):
         dist.init_process_group("nccl", timeout=timedelta(seconds=180))
         try:
-            run_steps(run, archive, cfg, job, rank, local, world)
+            run_steps(run, cfg, job, rank, local, world)
         finally:
             dist.destroy_process_group()
 
@@ -395,4 +295,4 @@ if __name__ == "__main__":
         config = json.loads(args.plan.read_text())
         print(json.dumps(plan(config, args.pods * config["workers_per_pod"]), indent=2))
     else:
-        train(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[4]))
+        train(Path(sys.argv[1]), int(sys.argv[2]))

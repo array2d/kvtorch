@@ -1,6 +1,11 @@
-"""Validate the local shard set before acknowledging this pod."""
+"""Own live shards and archive frozen optimizer updates in separate processes."""
 
+import signal
 import sys
+from contextlib import ExitStack
+from tempfile import TemporaryDirectory
+
+import deepx_heap_cuda
 from pathlib import Path
 
 import torch
@@ -15,12 +20,18 @@ from kvtorch.kvspace import (
     connect,
     exclusive,
     inline_value,
+    checkpointing,
+    load_counter,
     store_counter,
     watch_reach,
 )
 from kvtorch.kvtorch import (
     _value,
     encode_langtype,
+    copy_tensor,
+    write_tensor,
+    reserve_live_tensors,
+    live_tensors,
 )
 
 
@@ -74,6 +85,24 @@ def field_dtype(cfg, kind, name):
     return torch.float32
 
 
+def write_shard(path, meta, shapes, tensors):
+    rank = meta["rank"]
+    world = meta["pods"] * meta["config"]["workers_per_pod"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with connect(path, create=True) as space:
+        write_config(space, "/checkpoint/", meta)
+        for name, start, shape in layout(shapes, rank, world):
+            root = shard_key("layout", name, rank)
+            write_tensor(space, root + "/shape", torch.tensor(shapes[name], dtype=torch.int64))
+            write_tensor(space, root + "/start", torch.tensor(start))
+            for kind in KINDS:
+                value = tensors[kind, name]
+                if tuple(value.shape) != shape or value.dtype != field_dtype(meta["config"], kind, name):
+                    raise ValueError(f"invalid local tensor {kind} {name}")
+                write_tensor(space, shard_key(kind, name, rank), value)
+        write_tensor(space, "/training/published", torch.tensor(meta["step"], dtype=torch.uint64))
+
+
 def validate(space, meta, shapes):
     """Inspect headers only. The checkpoint process never builds a model replica."""
     if (read_config(space, "/checkpoint/") != meta or
@@ -92,6 +121,24 @@ def validate(space, meta, shapes):
             if (value.get_attr(LANGTYPE) != encode_langtype(shape, dtype)
                     or value.body_length != dtype.itemsize * torch.Size(shape).numel()):
                 raise ValueError(f"invalid field {kind} {name}")
+
+
+@torch.no_grad()
+def restore_shard(path, meta, shapes, destinations):
+    with connect(path) as space:
+        validate(space, meta, shapes)
+        for (kind, name), target in destinations.items():
+            key = shard_key(kind, name, meta["rank"])
+            copy_tensor(key, target, _value(space, key))
+
+
+def live_fields(run, cfg, shapes, rank, world, writable):
+    paths = {(kind, name): shard_key(kind, name, rank)
+             for name, _, shape in layout(shapes, rank, world) for kind in KINDS}
+    device = "cpu" if cfg["fsdp"]["cpu_offload"] else rank % cfg["workers_per_pod"]
+    with connect(run / f"rank-{rank}") as kvspace:
+        views = live_tensors(kvspace, paths.values(), device, writable)
+    return {key: views[path] for key, path in paths.items()}
 
 
 class Block(nn.Module):
@@ -137,34 +184,91 @@ def schema(cfg):
     return {name: tuple(p.shape) for name, p in model.named_parameters()}
 
 
+def prepare(run, archive, cfg, job, stack):
+    shapes = schema(cfg)
+    workers = cfg["workers_per_pod"]
+    world = workers * job["pods"]
+    restore = job["restore"]
+    for local in range(workers):
+        rank = job["pod"] * workers + local
+        exchange = None
+        if not cfg["fsdp"]["cpu_offload"]:
+            stack.enter_context(torch.cuda.device(local))
+            torch.empty(1, device="cuda")
+            exchange = stack.enter_context(deepx_heap_cuda.Exchange())
+        specification = {shard_key(kind, name, rank): (shape, field_dtype(cfg, kind, name))
+                         for name, _, shape in layout(shapes, rank, world) for kind in KINDS}
+        with connect(run / f"rank-{rank}", create=True) as kvspace:
+            reserve_live_tensors(kvspace, specification, exchange)
+        fields = live_fields(run, cfg, shapes, rank, world, True)
+        if restore["step"]:
+            meta = record(job, cfg, restore["snapshot"], restore["step"], rank)
+            restore_shard(directory(archive, restore["snapshot"], rank), meta, shapes, fields)
+        else:
+            torch.manual_seed(cfg["seed"] + rank)
+            for (kind, name), tensor in fields.items():
+                if kind != "parameter":
+                    tensor.zero_()
+                elif tensor.ndim == 1:
+                    tensor.fill_(1)
+                else:
+                    tensor.normal_(std=cfg["decoder"]["width"] ** -0.5)
+        if exchange is not None:
+            torch.cuda.synchronize()
+        del fields
+
+
 def checkpoint(run, archive):
     cfg, job = settings(run)
     shapes = schema(cfg)
     workers = cfg["workers_per_pod"]
     first = job["pod"] * workers
-    step = job["restore"]["step"]
+    ranks = list(range(first, first + workers))
     archive.mkdir(parents=True, exist_ok=True)
     with exclusive(archive, "checkpoint"):
-        watch_reach(run, "/control/ready", 1)
+        with connect(run) as kvspace:
+            step = load_counter(kvspace, "/control/saved")
         while step < cfg["steps"]:
             step = watch_reach(run, "/control/requested", step + 1)
-            snapshot = f"{job['session']}-{step}"
-            pending = run / "pending" / snapshot
-            for rank in range(first, first + workers):
+            for rank in ranks:
                 key = rank_root(job["pod"], rank) + "published"
                 if watch_reach(run, key, step) != step:
                     raise ValueError("rank missed checkpoint boundary")
-                meta = record(job, cfg, snapshot, step, rank)
-                with connect(directory(run / "pending", snapshot, rank)) as saved:
-                    validate(saved, meta, shapes)
-            with connect(pending / "index", create=True) as index:
-                write_config(index, "/checkpoint/", dict(snapshot=snapshot, step=step, pod=job["pod"],
-                                                        ranks=list(range(first, first + workers))))
-            pending.rename(archive / snapshot)
-            with connect(run) as space:
-                store_counter(space, "/control/saved", step)
-            print(f"validated {workers} shards at step={step}", flush=True)
+            with connect(run) as kvspace:
+                if not checkpointing(kvspace):
+                    raise ValueError("live shards are writable")
+            snapshot = f"{job['session']}-{step}"
+            destination = archive / snapshot
+            index = dict(snapshot=snapshot, step=step, pod=job["pod"], ranks=ranks)
+            if not destination.exists():
+                with TemporaryDirectory(dir=archive) as temporary:
+                    pending = Path(temporary)
+                    for rank in ranks:
+                        fields = live_fields(run, cfg, shapes, rank, workers * job["pods"], False)
+                        meta = record(job, cfg, snapshot, step, rank)
+                        write_shard(directory(pending, snapshot, rank), meta, shapes, fields)
+                        del fields
+                    with connect(pending / snapshot / "index", create=True) as saved:
+                        write_config(saved, "/checkpoint/", index)
+                    (pending / snapshot).rename(destination)
+            with connect(destination / "index") as saved:
+                if read_config(saved, "/checkpoint/") != index:
+                    raise ValueError("wrong local index")
+            for rank in ranks:
+                with connect(directory(archive, snapshot, rank)) as saved:
+                    validate(saved, record(job, cfg, snapshot, step, rank), shapes)
+            with connect(run) as kvspace:
+                store_counter(kvspace, "/control/saved", step)
+            print(f"saved {workers} shards at step={step}", flush=True)
 
 
 if __name__ == "__main__":
-    checkpoint(Path(sys.argv[1]), Path(sys.argv[2]))
+    run, archive = map(Path, sys.argv[1:3])
+    if sys.argv[3:] == ["--hold"]:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        with ExitStack() as stack:
+            prepare(run, archive, *settings(run), stack)
+            (run / "storage-ready").touch()
+            signal.pause()
+    else:
+        checkpoint(run, archive)

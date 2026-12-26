@@ -75,4 +75,6 @@ In a [16-GPU benchmark](docs/benchmark.md), moving input preparation and checkpo
 
 In [video restoration](docs/video.md) on 16 A800s with `torch.compile`, decoding 1080p and 2160p H.264 with NVDEC, a C++ decoder fed GPU ring slots directly to trainers at 581–591 clips/s. Native PyTorch with 16 NVDEC DataLoader workers per GPU reached 560–593 clips/s on the same profiles. The C++ ring cut trainer input wait from 50–80 ms to under 1 ms, and both produced identical loss traces and final training states.
 
+In [tutorials 11–13](docs/fsdp.md#one-checkpoint-across-ranks), a storage holder keeps `run/rank-{rank}/space` alive. The tree contains `parameter`, `gradient` and `optimizer/{exp_avg,exp_avg_sq}`. Training checks `/control/checkpointing` before each update. A common target in `/control/requested` freezes all pods at the same step. The checkpoint process alone writes the archive.
+
 In the [100B experiment](docs/fsdp.md#the-100b-run), 16 A800 GPUs across two pods trained a decoder with FSDP2 and CPU offload. Each rank updated and saved its own rows. We verified one optimizer update and a globally committed checkpoint. Sustained throughput, convergence and recovery at that scale remain unverified.

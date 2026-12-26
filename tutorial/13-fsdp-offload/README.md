@@ -4,7 +4,7 @@ Keep sharded weights, gradients and AdamW moments in host memory with `CPUOffloa
 
 The default configuration uses 19,208,704 parameters for a quick restart test. The separate [100B configuration](100b.json) runs one update at full width and depth. See [memory sizing and measured results](../../docs/fsdp.md#the-100b-run) before selecting it.
 
-Each trainer stages its rows in the attempt directory under `pending/{snapshot}/rank-{rank}/space`. The checkpoint process validates and renames the complete directory into the archive. Keep both paths on one filesystem. The parameter keys hold float32 master weights. See [offline repartitioning](../../docs/fsdp.md#changing-the-number-of-pods).
+The storage holder initializes or restores the mapped shards. Training reads `/control/checkpointing` before every step. A false value permits the update. A true value puts the rank to sleep until the controller releases it. Only the checkpoint worker reads the frozen shards and writes the archive. All pods use the same target step. See [offline repartitioning](../../docs/fsdp.md#changing-the-number-of-pods).
 
 ## Run on two pods
 
@@ -66,7 +66,7 @@ run/space
 ├── job/
 │   ├── {job,session,pod,pods}
 │   └── restore/{step,snapshot}
-├── control/{ready,requested,saved,committed}
+├── control/{ready,requested,checkpointing,saved,committed}
 └── pod/@uint32:{pod}/
     ├── ip
     └── rank/@uint32:{rank}/{local,sample,loss,published}
@@ -74,7 +74,10 @@ run/space
 run/input/space
 └── input/tokens
 
-run/pending/{snapshot}/rank-{rank}/space → archive/{snapshot}/rank-{rank}/space
+run/rank-{rank}/space
+├── parameter/{path}/@uint32:{shard}
+├── gradient/{path}/@uint32:{shard}
+└── optimizer/{exp_avg,exp_avg_sq}/{path}/@uint32:{shard}
 
 archive/{snapshot}/index/space
 └── checkpoint/

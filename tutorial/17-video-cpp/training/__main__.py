@@ -14,16 +14,9 @@ import torch.distributed as dist
 from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 
-from kvtorch.config import read_config, write_config
-from kvtorch.keys import field_path
-from kvtorch.kvspace import connect, published_number, store_counter, watch_reach
-from kvtorch.kvtorch import (
-    _value,
-    live_training_fields,
-    read_state,
-    restore_adamw,
-    write_tensor,
-)
+from kvtorch.config import read_config
+from kvtorch.kvspace import connect, next_step
+from kvtorch.kvtorch import _value, publish_rank_step, register_replica
 
 if __package__:
     from .input_video import VARIANT, batches, load_cache
@@ -83,7 +76,7 @@ class Restore(nn.Module):
         return x[:, 4:5] + self.exit(h).float()
 
 
-def train(run, archive, local, rank, world):
+def train(run, local, rank, world):
     with connect(run) as space:
         cfg = read_config(space, "/configuration/")
         job = read_config(space, "/job/")
@@ -118,31 +111,14 @@ def train(run, archive, local, rank, world):
     torch.manual_seed(cfg["seed"])
     torch.use_deterministic_algorithms(True)
     torch.backends.cudnn.benchmark = cfg.get("autotune", False)
-    model = Restore(cfg["width"]).to("cuda", memory_format=torch.channels_last)
-    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], fused=True)
-    scaler = torch.amp.GradScaler("cuda", enabled=False)
-    if start:
-        restore = job["restore"]
-        with connect(archive / restore["snapshot"]) as saved:
-            if (
-                read_config(saved, "/checkpoint/")
-                != dict(job=job["job"], pods=job["pods"], pod=pod, config=cfg, **restore)
-                or published_number(saved, "training") != start
-                or read_config(saved, "/source/")["sha256"] != digest
-            ):
-                raise ValueError("snapshot mismatch")
-            state = read_state(saved, "training")
-        restore_adamw(model, opt, scaler, state)
+    model = Restore(cfg["width"]).to(memory_format=torch.channels_last)
+    opt = register_replica(run, model, local, cfg["lr"], start, digest)
     torch._dynamo.config.optimize_ddp = False
     ddp = DistributedDataParallel(
         torch.compile(model, backend="inductor", fullgraph=True, dynamic=False),
         device_ids=[local],
         broadcast_buffers=False,
     )
-    if local == 0:
-        archive.mkdir(parents=True, exist_ok=True)
-        with connect(run) as space:
-            store_counter(space, "/control/ready", 1)
     if start == total:
         return
     trace = hashlib.sha256(ids.numpy())
@@ -155,62 +131,35 @@ def train(run, archive, local, rank, world):
     elapsed = waiting = saving = 0.0
     measured = 0
     losses = torch.zeros(total - start, device="cuda")
-    step = start
-    while step < total:
-        target = watch_reach(run, "/control/requested", step + 1)
-        if not step < target <= total:
-            raise ValueError("invalid target")
-        first = max(step, start + warmup)
-        for n in range(step, target):
-            if n == first:
-                torch.cuda.synchronize()
-                dist.barrier(device_ids=[local])
-                torch.cuda.synchronize()
-                begin = time.perf_counter()
-            tick = time.perf_counter()
-            with next(source) as slot:
-                if n >= first:
-                    waiting += time.perf_counter() - tick
-                    if (n - first) % max(1, (total - warmup) // 31) == 0:
-                        samples.append(monitor.sample())
-                opt.zero_grad(set_to_none=True)
-                with torch.autocast("cuda", dtype=torch.bfloat16):
-                    loss = (ddp(slot) - slot[:, 8:9].float() / 255).square().mean()
-                loss.backward()
-                opt.step()
-                losses[n - start] = loss.detach()
-            if n >= first:
-                durations.append(time.perf_counter() - tick)
-        torch.cuda.synchronize()
-        if target > first:
-            elapsed += time.perf_counter() - begin
-            measured += target - first
-        if not torch.isfinite(losses).all():
-            raise RuntimeError("nonfinite training loss")
+    first = start + warmup
+    for number in range(start, total):
+        pause = time.perf_counter()
+        next_step(run)
+        saving += time.perf_counter() - pause
+        if number == first:
+            dist.barrier(device_ids=[local])
+            torch.cuda.synchronize()
         tick = time.perf_counter()
-        snapshot = f"{job['session']}-{target}"
-        if local == 0:
-            fields = live_training_fields(model, opt, scaler, step=target, consumed=target, accumulated=0)
-            with connect(archive / (snapshot + ".pending"), create=True) as saved:
-                write_config(
-                    saved,
-                    "/checkpoint/",
-                    dict(
-                        job=job["job"], pods=job["pods"], pod=pod, config=cfg, snapshot=snapshot, step=target
-                    ),
-                )
-                write_config(saved, "/source/", dict(sha256=digest))
-                for name, value in fields.items():
-                    write_tensor(saved, f"/training/slot/@uint8:{target % 2}/" + field_path(name), value)
-                write_tensor(saved, "/training/published", torch.tensor(target, dtype=torch.uint64))
-        with connect(run) as space:
-            root = f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
-            _value(space, root + "sample").copy_(ids[target - start - 1])
-            _value(space, root + "loss").copy_(losses[target - start - 1])
-            store_counter(space, root + "published", target)
-        watch_reach(run, "/control/committed", target)
-        saving += time.perf_counter() - tick
-        step = target
+        with next(source) as slot:
+            if number >= first:
+                waiting += time.perf_counter() - tick
+                if (number - first) % max(1, (total - warmup) // 31) == 0:
+                    samples.append(monitor.sample())
+            opt.zero_grad(set_to_none=False)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                loss = (ddp(slot) - slot[:, 8:9].float() / 255).square().mean()
+            loss.backward()
+            opt.step()
+            losses[number - start] = loss.detach()
+        torch.cuda.synchronize()
+        if number >= first:
+            durations.append(time.perf_counter() - tick)
+            elapsed += durations[-1]
+            measured += 1
+        publish_rank_step(run, local, number + 1, ids[number - start], loss, pod)
+    pause = time.perf_counter()
+    next_step(run)
+    saving += time.perf_counter() - pause
     with torch.no_grad():
         with next(source) as slot:
             slot = slot[:valid]
@@ -238,14 +187,10 @@ def train(run, archive, local, rank, world):
     latency = torch.tensor(durations, dtype=torch.float64, device="cuda")
     if measured:
         dist.all_reduce(latency, op=dist.ReduceOp.MAX)
-    state_hash = hashlib.sha256()
-    for key, value in sorted(
-        live_training_fields(model, opt, scaler, step=total, consumed=total, accumulated=0).items()
-    ):
-        state_hash.update(str((key, tuple(value.shape), value.dtype)).encode())
-        state_hash.update(value.cpu().contiguous().numpy())
+    with connect(run / "model") as kvspace:
+        state_hash = bytes(_value(kvspace, "/state_sha256").tolist()).hex()
     hashes = [None] * world
-    dist.all_gather_object(hashes, state_hash.hexdigest())
+    dist.all_gather_object(hashes, state_hash)
     if len(set(hashes)) != 1:
         raise ValueError("rank state mismatch")
     graphs = torch._dynamo.utils.counters["stats"]["unique_graphs"]
@@ -305,6 +250,6 @@ if __name__ == "__main__":
     torch.cuda.set_device(local)
     dist.init_process_group("nccl", timeout=timedelta(seconds=300))
     try:
-        train(Path(sys.argv[1]), Path(sys.argv[2]), local, rank, world)
+        train(Path(sys.argv[1]), local, rank, world)
     finally:
         dist.destroy_process_group()

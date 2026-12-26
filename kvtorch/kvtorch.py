@@ -8,7 +8,7 @@ import deepx_heap_cuda
 import torch
 
 from . import kvspace as kvspace_protocol
-from .keys import field_path
+from .keys import field_path, fields as tree_fields
 
 
 def encode_langtype(shape, dtype):
@@ -33,6 +33,20 @@ def _host_tensor(body, kind):
 def _value(kvspace, path):
     value = kvspace_protocol.inline_value(kvspace, path)
     return _host_tensor(value.body, value.get_attr(kvspace_protocol.LANGTYPE))
+
+
+def publish_rank_step(directory, local, number, sample, loss, pod, accumulation=1):
+    value = loss.detach().float().item()
+    if not math.isfinite(value):
+        raise ValueError("non-finite rank loss")
+    rank = torch.distributed.get_rank()
+    root = f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
+    with kvspace_protocol.connect(directory) as kvspace:
+        if _value(kvspace, root + "local").item() != local:
+            raise ValueError("local rank mismatch")
+        _value(kvspace, root + "sample").copy_(sample)
+        _value(kvspace, root + "loss").fill_(value)
+        return kvspace_protocol.publish_step(kvspace, root + "published", number, accumulation)
 
 
 def allocate_tensor(kvspace, path, shape, dtype):
@@ -183,6 +197,103 @@ def _device_views(mapping, fields, guard=None):
         shape, dtype = decode_langtype(kind, handle.length)
         views[name] = storage.narrow(0, handle.offset, handle.length).view(dtype).view(shape)
     return views
+
+
+def reserve_live_tensors(kvspace, specification, exchange):
+    if exchange is None:
+        for path, (shape, dtype) in specification.items():
+            allocate_tensor(kvspace, path, shape, dtype)
+        return
+    offset = 0
+    layout = {}
+    for path, (shape, dtype) in specification.items():
+        length = math.prod(shape) * dtype.itemsize
+        layout[path] = offset, length, encode_langtype(shape, dtype)
+        offset += (length + 255) // 256 * 256
+    if not offset:
+        return
+    with deepx_heap_cuda.allocate(offset) as allocation:
+        handle = exchange.export(allocation)
+        for path, (start, length, kind) in layout.items():
+            handle.offset, handle.length = start, length
+            kvspace_protocol.write_device_handle(kvspace, path, handle, kind)
+
+
+def live_tensors(kvspace, paths, device, writable):
+    values = {path: kvspace.xvalue(path) for path in paths}
+    if not values:
+        return {}
+    if device == "cpu":
+        bodies = kvspace.map_bodies(values, mmap.ACCESS_WRITE if writable else mmap.ACCESS_READ)
+        return {path: _host_tensor(body, values[path].get_attr(kvspace_protocol.LANGTYPE))
+                for path, body in bodies.items()}
+    fields = {path: kvspace_protocol.device_handle(value) for path, value in values.items()}
+    handle = deepx_heap_cuda.Handle.from_buffer_copy(next(iter(fields.values()))[0])
+    handle.offset, handle.length = 0, _slot_length(fields)
+    acquire = deepx_heap_cuda.open if writable else deepx_heap_cuda.open_read_only
+    with torch.cuda.device(device):
+        torch.empty(1, device="cuda")
+        return _device_views(acquire(handle), fields)
+
+
+def replica_layout(directory):
+    with kvspace_protocol.connect(directory / "model") as kvspace:
+        layout = {name: _value(kvspace, path).tolist() for name, path in tree_fields(kvspace, "/layout/")}
+    return {name: (record[0], record[1]) for name, record in layout.items()}
+
+
+def replica_fields(layout):
+    result = {}
+    for name, (shape, stride) in layout.items():
+        for field in ("parameter." + name, "gradient." + name, "optimizer." + name + ".exp_avg",
+                      "optimizer." + name + ".exp_avg_sq"):
+            result[field] = shape, stride
+        result["optimizer." + name + ".step"] = (), ()
+    return result
+
+
+def replica_views(directory, layout, local, writable):
+    fields = replica_fields(layout)
+    paths = {name: "/live/" + field_path(name) for name in fields}
+    with kvspace_protocol.connect(directory / f"replica-{local}") as kvspace:
+        tensors = live_tensors(kvspace, paths.values(), local, writable)
+    return {name: tensors[paths[name]].as_strided(*fields[name]) for name in fields}
+
+
+def bind_replica(model, fields, learning_rate, initialize):
+    parameters = {}
+    for name, parameter in model.named_parameters():
+        weight = fields["parameter." + name]
+        if initialize:
+            copy_tensor(name, weight, parameter)
+        parameters[name] = weight
+    model.load_state_dict(parameters, assign=True)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, fused=True)
+    for name, parameter in model.named_parameters():
+        parameter.grad = fields["gradient." + name]
+        optimizer.state[parameter] = {kind: fields["optimizer." + name + "." + kind]
+                                      for kind in ("exp_avg", "exp_avg_sq", "step")}
+    return optimizer
+
+
+def register_replica(directory, model, local, learning_rate, step, digest=None):
+    if local == 0:
+        with kvspace_protocol.connect(directory / "model", create=True) as kvspace:
+            for name, parameter in model.named_parameters():
+                if parameter.dtype != torch.float32 or not parameter.ndim:
+                    raise ValueError(name)
+                write_tensor(kvspace, "/layout/" + field_path(name),
+                             torch.tensor([parameter.shape, parameter.stride()]))
+            if digest is not None:
+                write_tensor(kvspace, "/source", torch.tensor(list(bytes.fromhex(digest)), dtype=torch.uint8))
+                write_tensor(kvspace, "/state_sha256", torch.zeros(32, dtype=torch.uint8))
+            write_tensor(kvspace, "/device/ready", torch.tensor(0, dtype=torch.uint64))
+        with kvspace_protocol.connect(directory) as kvspace:
+            kvspace_protocol.store_counter(kvspace, "/control/ready", 1)
+    torch.distributed.barrier(device_ids=[local])
+    kvspace_protocol.watch_reach(directory / "model", "/device/ready", 1)
+    fields = replica_views(directory, replica_layout(directory), local, True)
+    return bind_replica(model, fields, learning_rate, step == 0)
 
 
 def _slot_length(fields):

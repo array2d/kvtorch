@@ -37,7 +37,7 @@ run/space
 │   ├── model/
 │   │   └── {hidden_dim,image_size,mlp_dim,num_classes,num_heads,num_layers,patch_size}
 │   └── producers/@uint32:{i}
-├── control/{committed,ready,requested,saved}
+├── control/{checkpointing,committed,ready,requested,saved}
 ├── job/
 │   ├── {job,pod,pods,session}
 │   └── restore/{snapshot,step}

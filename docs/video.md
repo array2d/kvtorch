@@ -2,6 +2,8 @@
 
 # 9. Video decoding into shared memory
 
+The timing tables predate the move to mapped model state in tutorials 16 and 17. Current runs pause at each global target while the archive worker copies a replica. That worker also computes the final model digest and checks local replicas. The trainer exchanges only the digest across pods. Recheck throughput on the revised path before comparing it to the original trials.
+
 Can an independently deployed decoder feed PyTorch directly from GPU memory? [Tutorial 17](../tutorial/17-video-cpp/) moves decoding into one process per pod. Its C++ threads decode H.264 with FFmpeg NVDEC and write decoded batches into a GPU ring that the trainers borrow in place. The native PyTorch baseline uses one data-parallel process per GPU. Its DataLoader workers decode with PyAV and the same hardware decoder. Both sides train the same compiled residual CNN with identical data, loss and optimizer.
 
 ## Dataset and objective

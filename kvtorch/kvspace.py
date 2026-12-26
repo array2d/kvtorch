@@ -133,9 +133,9 @@ def store_counter(kvspace, path, value):
         _store(_counter(kvspace, path), value, 3)
 
 
-def watch(directory, path, ready):
+def watch(directory, path, ready, read=load_counter):
     with connect(directory) as kvspace:
-        current = load_counter(kvspace, path)
+        current = read(kvspace, path)
         if ready(current):
             return current
     if _linux is None:
@@ -143,7 +143,7 @@ def watch(directory, path, ready):
         while True:
             time.sleep(0.01)
             with connect(directory) as kvspace:
-                current = load_counter(kvspace, path)
+                current = read(kvspace, path)
             if ready(current):
                 return current
     descriptor = _linux.inotify_init1(os.O_CLOEXEC)
@@ -155,10 +155,34 @@ def watch(directory, path, ready):
             raise OSError(ctypes.get_errno(), marker)
         while True:
             with connect(directory) as kvspace:
-                current = load_counter(kvspace, path)
+                current = read(kvspace, path)
             if ready(current):
                 return current
             events.read(4096)
+
+
+def checkpointing(kvspace, path="/control/checkpointing"):
+    value = inline_value(kvspace, path)
+    if value.get_attr(LANGTYPE) != b"bool" or value.body_length != 1:
+        raise ValueError(path)
+    return bool(value.body[0])
+
+
+def next_step(directory):
+    with connect(directory) as kvspace:
+        paused = checkpointing(kvspace)
+    if paused:
+        watch(directory, "/control/checkpointing", lambda active: not active, checkpointing)
+
+
+def publish_step(kvspace, path, step, accumulation=1):
+    target = load_counter(kvspace, "/control/requested") * accumulation
+    if step > target:
+        raise ValueError("step exceeds the agreed boundary")
+    if step == target:
+        inline_value(kvspace, "/control/checkpointing").body[0] = 1
+    store_counter(kvspace, path, step)
+    return step == target
 
 
 def watch_reach(directory, path, target):
@@ -193,25 +217,29 @@ def device_root(group, slot):
     return f"/device/{group}/slot/{slot}/"
 
 
+def write_device_handle(kvspace, path, handle, kind):
+    attributes = {LANGTYPE: HANDLE_TYPE, TENSOR_TYPE: kind}
+    value = kvspace.allocate(path, deepx_heap_cuda.HANDLE_SIZE, attributes, kvspace_binding.KVSPACE_STORAGE_DEVICE_MEMORY)
+    value.body[:] = handle.buffer
+
+
+def device_handle(value):
+    if (value.storage != kvspace_binding.KVSPACE_STORAGE_DEVICE_MEMORY or value.get_attr(LANGTYPE) != HANDLE_TYPE
+            or value.body_length != deepx_heap_cuda.HANDLE_SIZE):
+        raise ValueError("invalid device handle")
+    return deepx_heap_cuda.Handle.from_buffer_copy(value.body), value.get_attr(TENSOR_TYPE).decode()
+
+
 def reserve_device_field(kvspace, group, name, offset, length, kind):
     handle = deepx_heap_cuda.Handle(offset=offset, length=length)
-    attributes = {LANGTYPE: HANDLE_TYPE, TENSOR_TYPE: kind}
     for slot in range(2):
-        path = device_root(group, slot) + name
-        value = kvspace.allocate(path, deepx_heap_cuda.HANDLE_SIZE, attributes, kvspace_binding.KVSPACE_STORAGE_DEVICE_MEMORY)
-        value.body[:] = handle.buffer
+        write_device_handle(kvspace, device_root(group, slot) + name, handle, kind)
 
 
 def device_layout(kvspace, group, slot, names=None):
     root = device_root(group, slot)
-    fields = {}
-    for name in kvspace.list(root) if names is None else names:
-        value = kvspace.xvalue(root + name)
-        if (value.storage != kvspace_binding.KVSPACE_STORAGE_DEVICE_MEMORY or value.get_attr(LANGTYPE) != HANDLE_TYPE
-                or value.body_length != deepx_heap_cuda.HANDLE_SIZE):
-            raise ValueError(root + name)
-        fields[name] = deepx_heap_cuda.Handle.from_buffer_copy(value.body), value.get_attr(TENSOR_TYPE).decode()
-    return fields
+    return {name: device_handle(kvspace.xvalue(root + name))
+            for name in (kvspace.list(root) if names is None else names)}
 
 
 def publish_device_handles(directory, layouts, handles):

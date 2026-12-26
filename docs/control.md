@@ -18,6 +18,12 @@ KVSpace allocates and addresses local shared memory. A request to save step 400 
 
 A boolean flag can arrive at different steps and cannot distinguish two consecutive requests. Each command has a job, session, sequence and target. Track training publication, local archive completion and global commitment separately. Only the global commit selects a cluster restart point.
 
+## Pausing at one optimizer step
+
+In tutorials 1–9, 11–13 and 15–17 the coordinator chooses the next optimizer step in advance. The local controller installs `/control/requested` and clears the boolean `/control/checkpointing` under one lock. At the boundary, publication sets the boolean to true. Training reads this single flag before each next step and enters a watch only when paused. For tutorials 1–9, the published microbatch number must reach the target times the accumulation count. The split worker in tutorials 11–13 and 15–17 checks the exact optimizer step for every local rank. The controller releases training only after the global commit and the next command.
+
+For example, pod A may reach step 100 while pod B is finishing that update. A cannot start step 101 until both pods have acknowledged step 100. Network latency changes the duration of the pause. A request to stop at an arbitrary instant would require choosing a future common boundary first.
+
 ## Commit condition
 
 For a fixed set of pods `P`, let `R(s)` be the set whose controllers have acknowledged the requested snapshot `s` for this job and session. A checkpoint is eligible when `R(s) = P`. A repeated receipt for one pod adds no member. Two requests for the same step can name different snapshots, so counting receipts by step alone would accept an invalid combination.

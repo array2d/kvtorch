@@ -12,9 +12,9 @@ Consider a loss spike after a data release. In the integrated version, reproduce
 
 ![Input selection and snapshot acceptance move from trainers into two separate roles.](figures/integrated-vs-split.svg)
 
-**Figure 6.** Process ownership in tutorials 14 and 15. Local rank zero copies a pending snapshot in both cases. A coordinator makes the global decision in both layouts.
+**Figure 6.** Process ownership in tutorials 14 and 15. In 14 local rank zero writes the snapshot. In 15 the checkpoint worker writes it from mapped storage. A coordinator makes the global decision in both layouts.
 
-Both variants use a launcher, a local controller and one coordinator for the job. The trainers own NCCL, gradient synchronization, the optimizer and the device-to-host copy. KVSpace lets local processes address the same typed data by key. A split trainer reads mapped CPU bytes directly for its host-to-device transfer. The control channel carries configuration, targets and receipts. See the [key trees for 14](../tutorial/14-integrated/#kvspace-keys) and [15](../tutorial/15-split/#kvspace-keys).
+Both variants use a launcher, a local controller and one coordinator for the job. The trainers own NCCL, gradient synchronization and the optimizer. The historical performance measurements used trainer-side copying in both layouts. KVSpace lets local processes address the same typed data by key. A split trainer reads mapped CPU bytes directly for its host-to-device transfer. The control channel carries configuration, targets and receipts. See the [key trees for 14](../tutorial/14-integrated/#kvspace-keys) and [15](../tutorial/15-split/#kvspace-keys).
 
 ## Choose by workflow
 

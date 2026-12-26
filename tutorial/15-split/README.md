@@ -1,6 +1,6 @@
 # Split input, training and checkpoint roles
 
-A separate `dataloader` verifies the book once on each pod and writes a typed table of windows for each global rank. After publication the loader exits. Each trainer reads its mapped token bytes directly into GPU memory. Local rank zero copies one replica into a pending archive. A separate `checkpoint` process waits for all local ranks, checks the snapshot identity and cursor, renames the directory and acknowledges the step. Training waits for a global commit.
+A separate `dataloader` verifies the book once on each pod and writes a typed table of windows for each global rank. After publication the loader exits. Each trainer reads its mapped token bytes directly into GPU memory. Each trainer maps its local replica. The checkpoint process writes the pod archive from the frozen replica on device zero.
 
 Deploy `dataloader`, `training` and `checkpoint` from independent directories with the corresponding launcher overrides. They exchange keys and process readiness markers without importing each other.
 
@@ -35,6 +35,10 @@ python3 tests/inspect_benchmark.py "$root"/pod-"$pod"/attempt-*/run
 
 Check for a global checkpoint and matching SHA-256 digests on both pods. For a retry with multiple attempts, pass the exact `run=` path printed by the launcher to the inspector.
 
+## Pausing at a common step
+
+The launcher runs the storage holder as `checkpoint --hold` and starts a separate archive worker. The local training leader publishes parameter shapes and strides. The holder allocates CUDA storage and restores the last globally committed state before the first update. Every trainer reads the boolean `/control/checkpointing` before starting another update. The worker waits for every rank at the same requested step and copies the frozen state to the archive. The controller opens the gate for the next agreed target.
+
 ## KVSpace keys
 
 Each pod has its own spaces. Braces mark alternatives or repeated entries. Rank IDs are global. Each rank reports the window IDs from its last microbatch and its local mean loss at the target step.
@@ -47,7 +51,7 @@ run
   /job/
     {job,pod,pods,session}
     restore/{snapshot,step}
-  /control/{ready,requested,saved,committed}
+  /control/{ready,requested,checkpointing,saved,committed}
   /pod/@uint32:{pod}/
     ip
     rank/@uint32:{global_rank}/{local,sample,loss,published}
@@ -56,6 +60,14 @@ run/input (immutable after the input-ready marker)
   /input/rank/@uint32:{global_rank}/
     sample    int64 [steps × accumulation, batch]
     tokens    uint8 [steps × accumulation, batch, length + 1]
+
+run/model
+  /layout/{path}    parameter shape and stride
+  /device/ready
+
+run/replica-{local}
+  /live/{parameter,gradient}/{path}
+  /live/optimizer/{path}/{step,exp_avg,exp_avg_sq}
 
 archive/{snapshot}
   /checkpoint/

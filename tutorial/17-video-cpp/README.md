@@ -56,6 +56,10 @@ The published 32-lane trial scheduled only eleven batches in sixteen slots. To e
 
 Run `make test-video-compare` on an idle GPU for a separate small-model comparison. After a 200-step native warmup, three trials rotate through local input with PyTorch saves, shared input with PyTorch saves, and shared input with KVSpace saves. Each run performs 2,000 updates and rebuilds the model and optimizer every 200 steps. The check compares final state digests. The timed interval includes serialization and restoration and excludes producer startup. Device memory is sampled at save boundaries and includes other processes. The allocator peak covers the trainer only. This workload uses generated inputs and synchronous saves.
 
+## Pausing at a common step
+
+The launcher runs the storage holder as `checkpoint --hold` and starts a separate archive worker. The local training leader publishes parameter shapes and strides. The holder allocates CUDA storage and restores the last globally committed state before the first update. Every trainer reads the boolean `/control/checkpointing` before starting another update. The worker waits for every rank at the same requested step and copies the frozen state to the archive. The controller opens the gate for the next agreed target.
+
 ## KVSpace keys
 
 Braces indicate alternatives and repeated entries. Each pod has a local cache, an attempt directory and an archive.
@@ -75,7 +79,7 @@ run
   /configuration/{source_height,source_frames,decode_threads,ring_slots}    HD profile
   /job/{job,pod,pods,session}
   /job/restore/{snapshot,step}
-  /control/{ready,requested,saved,committed}
+  /control/{ready,requested,checkpointing,saved,committed}
   /pod/@uint32:{pod}/ip
   /pod/@uint32:{pod}/rank/@uint32:{global_rank}/{local,sample,loss,published}
 
@@ -86,6 +90,15 @@ run/input
     frames       CUDA handle → uint8 [ring_slots, batch, 9, 180, 320]
     published    uint64 written by the decoder
     consumed     uint64 written by the trainer
+
+run/model
+  /layout/{path}    parameter shape and stride
+  /device/ready
+  /source and /state_sha256    video source and final model digests
+
+run/replica-{local}
+  /live/{parameter,gradient}/{path}
+  /live/optimizer/{path}/{step,exp_avg,exp_avg_sq}
 
 archive/{snapshot}
   /source/sha256

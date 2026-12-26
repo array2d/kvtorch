@@ -28,14 +28,17 @@ def launch(args):
     children = {}
     deadline = time.monotonic() + args.timeout
 
-    def start(role, *argv, local=None, env=None):
+    def start(role, *argv, local=None, env=None, holder=False):
         script = getattr(args, role, None) or args.roles / role
         label = role if local is None else f"{role}-{local}"
-        children[label] = subprocess.Popen([sys.executable, "-u", script, *argv], env=env)
+        children["holder" if holder else label] = subprocess.Popen([sys.executable, "-u", script, *argv], env=env)
 
     def check():
         for role, child in children.items():
             code = child.poll()
+            if role == "checkpoint" and code == -signal.SIGKILL:
+                start("checkpoint", run, archive, env=env)
+                continue
             if code or (role == "holder" and code is not None):
                 raise SystemExit(f"{role} exited with status {code}")
         if time.monotonic() > deadline:
@@ -55,16 +58,14 @@ def launch(args):
         env = dict(os.environ, KVTORCH_CLUSTER="1", WORLD_SIZE=str(job["pods"] * workers),
                    LOCAL_WORLD_SIZE=str(workers), MASTER_ADDR=host, MASTER_PORT=port)
         env.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-        if "model" in cfg["backend"] != "nccl":
-            raise ValueError("FSDP tutorials require NCCL and a decoder configuration")
+        start("checkpoint", run, archive, "--hold", env=env, holder=True)
         start("dataloader", run, env=env)
-        while not (run / "input-ready").exists():
+        while not ((run / "input-ready").exists() and (run / "storage-ready").exists()):
             check()
         start("checkpoint", run, archive, env=env)
         for local in range(workers):
             worker = dict(env, RANK=str(args.pod * workers + local), LOCAL_RANK=str(local))
-            argv = [run, archive, args.ddp, str(local)]
-            start("training", *argv, local=local, env=worker)
+            start("training", run, str(local), local=local, env=worker)
         while any(p.poll() != 0 for name, p in children.items() if name != "holder"):
             check()
     finally:

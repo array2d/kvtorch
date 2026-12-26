@@ -1,4 +1,3 @@
-import math
 import os
 import sys
 from contextlib import ExitStack
@@ -15,6 +14,7 @@ from kvtorch.kvspace import (
     connect,
     exclusive,
     load_counter,
+    next_step,
     published_number,
     store_counter,
     watch,
@@ -22,7 +22,7 @@ from kvtorch.kvspace import (
 )
 from kvtorch.kvtorch import (
     RegisteredAdamW,
-    _value,
+    publish_rank_step,
     commit_state,
     read_ring,
     read_state,
@@ -31,27 +31,6 @@ from kvtorch.kvtorch import (
     scalars,
     training_progress,
 )
-
-
-def rank_root(pod, rank):
-    return f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
-
-
-def report(run, local, number, sample, loss, pod=None):
-    value = loss.detach().float().item()
-    if not math.isfinite(value):
-        raise ValueError("non-finite rank loss")
-    rank = dist.get_rank()
-    if pod is None:
-        pod = rank // int(os.environ["LOCAL_WORLD_SIZE"])
-    root = rank_root(pod, rank)
-    # Readers use the same local connection lock. Publish only after all fields are ready.
-    with connect(run) as space:
-        if _value(space, root + "local").item() != local:
-            raise ValueError("local rank mismatch")
-        _value(space, root + "sample").copy_(sample)
-        _value(space, root + "loss").fill_(value)
-        store_counter(space, root + "published", number)
 
 
 def ready(directory, local, network, begin, image_size):
@@ -69,10 +48,10 @@ def ready(directory, local, network, begin, image_size):
             store_counter(space, "/control/ready", 1)
 
 
-def vision_report(directory, local, number, partition, loss, ring):
+def vision_report(directory, local, number, partition, loss, ring, settings):
     with connect(directory) as space:
         ids = read_ring(space, ring, number, ("sample",))["sample"][partition]
-    report(Path(directory).parent, local, number, ids, loss)
+    publish_rank_step(Path(directory).parent, local, number, ids, loss, settings["pod"], settings["accumulation"])
 
 
 class LowRankAdapter(torch.nn.Module):
@@ -144,7 +123,7 @@ def train(directory, device, rank, settings):
     print(f"rank={rank} resume={begin} learning_rate={optimizer.param_groups[0]['lr']}", flush=True)
     for number in range(begin + 1, total + 1):
         if multi:
-            watch_reach(Path(directory).parent, "/control/requested", (number - 1) // settings["accumulation"] + 1)
+            next_step(Path(directory).parent)
         admit(directory, number, rank)
         images, targets = inputs(directory, number, partition, device)
         torch.manual_seed(settings["seed"] + number * distributed.get_world_size() + distributed.get_rank())
@@ -168,7 +147,7 @@ def train(directory, device, rank, settings):
             metrics = optimizer.batch_metrics(number, scaler) if rank == 0 else torch.empty(2, device=device)
             torch.stack((loss.detach(), loss.detach()), out=metrics)
             if multi:
-                vision_report(directory, rank, number, partition, loss, "dataloader")
+                vision_report(directory, rank, number, partition, loss, "dataloader", settings)
             distributed.all_reduce(metrics)
             metrics /= distributed.get_world_size()
             if rank == 0:

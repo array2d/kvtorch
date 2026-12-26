@@ -1,7 +1,6 @@
 """Loopback DDP recovery fixture. Only the local leader publishes replicated state."""
 
 import math
-import os
 import sys
 from datetime import timedelta
 from importlib import import_module
@@ -18,10 +17,10 @@ from kvtorch.kvspace import (
     exclusive,
     published_number,
     store_counter,
-    watch_reach,
+    next_step,
 )
 from kvtorch.kvtorch import (
-    _value,
+    publish_rank_step,
     commit_state,
     initialize_adamw,
     live_training_fields,
@@ -32,27 +31,6 @@ from kvtorch.kvtorch import (
 
 # This test fixture drives the real CPU dataset through one Gloo group.
 data = import_module("tutorial.0-quickstart.training.data")
-
-
-def rank_root(pod, rank):
-    return f"/pod/@uint32:{pod}/rank/@uint32:{rank}/"
-
-
-def report(run, local, number, sample, loss, pod=None):
-    value = loss.detach().float().item()
-    if not math.isfinite(value):
-        raise ValueError("non-finite rank loss")
-    rank = dist.get_rank()
-    if pod is None:
-        pod = rank // int(os.environ["LOCAL_WORLD_SIZE"])
-    root = rank_root(pod, rank)
-    # Readers use the same local connection lock. Publish only after all fields are ready.
-    with connect(run) as space:
-        if _value(space, root + "local").item() != local:
-            raise ValueError("local rank mismatch")
-        _value(space, root + "sample").copy_(sample)
-        _value(space, root + "loss").fill_(value)
-        store_counter(space, root + "published", number)
 
 
 def create_model(cfg, device):
@@ -105,29 +83,25 @@ def train(run, archive, cfg, job, local_rank, device):
     print(f"rank={rank} world={world} restored={step} backend={dist.get_backend()} device={device} "
           f"parameters={sum(p.numel() for p in model.parameters())} global_batch={world * cfg['batch']}",
           flush=True)
-    while step < cfg["steps"]:
-        target = watch_reach(run, "/control/requested", step + 1)
-        for n in range(step + 1, target + 1):
-            sample = order[n - 1, rank]
-            x, y = features[sample].to(device), targets[sample].to(device)
-            opt.zero_grad(set_to_none=True)
-            loss = nn.functional.mse_loss(network(x), y)
-            loss.backward()
-            opt.step()
-            # After the update each replica contributes to the same scalar metric.
-            report(run, local_rank, n, sample, loss, job["pod"])
-            metric = loss.detach()
-            dist.all_reduce(metric)
-            if leader:
-                mean_loss = (metric / world).item()
-                if not math.isfinite(mean_loss):
-                    raise ValueError("non-finite global loss")
-                fields = live_training_fields(model, opt, scaler, step=n, consumed=n, accumulated=0)
-                commit_state(run / "live", "training", n, fields)
-                print(f"pod={job['pod']} published={n} loss={mean_loss:.9g}", flush=True)
-        watch_reach(run, "/control/committed", target)
-        step = target
-    print(f"rank={rank} completed={step}", flush=True)
+    for n in range(step + 1, cfg["steps"] + 1):
+        next_step(run)
+        sample = order[n - 1, rank]
+        x, y = features[sample].to(device), targets[sample].to(device)
+        opt.zero_grad(set_to_none=True)
+        loss = nn.functional.mse_loss(network(x), y)
+        loss.backward()
+        opt.step()
+        publish_rank_step(run, local_rank, n, sample, loss, job["pod"])
+        metric = loss.detach()
+        dist.all_reduce(metric)
+        if leader:
+            mean_loss = (metric / world).item()
+            if not math.isfinite(mean_loss):
+                raise ValueError("non-finite global loss")
+            fields = live_training_fields(model, opt, scaler, step=n, consumed=n, accumulated=0)
+            commit_state(run / "live", "training", n, fields)
+            print(f"pod={job['pod']} published={n} loss={mean_loss:.9g}", flush=True)
+    print(f"rank={rank} completed={cfg['steps']}", flush=True)
 
 
 def main(run, archive, endpoint, local_rank=0):
