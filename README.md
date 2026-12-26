@@ -2,7 +2,7 @@
 
 **kvtorch gives PyTorch training state an address so components can evolve independently.** A reader can open one AdamW tensor without importing the model. A team can replace a live DPO scorer with a cache without changing the trainer.
 
-[When to use kvtorch](docs/adoption.md) · [CPU quickstart](docs/start.md) · [Training tutorials](docs/roles.md#training-methods) · [Distributed tasks](tutorial/18-distributed-compute/) · [Memory model](docs/state.md) · [Multi-node training](docs/multinode.md) · [16-GPU benchmark](docs/benchmark.md) · [Video decoding](docs/video.md) · [100B experiment](docs/fsdp.md#the-100b-run)
+[When to use KVSpace by model size](docs/adoption.md#when-to-use-kvspace-by-model-size) · [CPU quickstart](docs/start.md) · [Training tutorials](docs/roles.md#training-methods) · [Distributed tasks](tutorial/18-distributed-compute/) · [Memory model](docs/state.md) · [Multi-node training](docs/multinode.md) · [16-GPU benchmark](docs/benchmark.md) · [Video decoding](docs/video.md) · [100B experiment](docs/fsdp.md#the-100b-run)
 
 ## Why give training state an address?
 
@@ -11,6 +11,12 @@ A trainer, a rollout worker and a checkpoint writer all need access to model wei
 Our starting point was [KVLang](https://kvlang.com/). Its runtime uses [KVSpace](https://github.com/array2d/kvspace) to store data structures, values and thread stacks. KVSpace allocates memory and lets programs locate it by a typed key or by an anchor and a subkey. Two processes can use the same key even when they map the memory at different virtual addresses.
 
 [deepx-infer](https://github.com/array2d/deepx-infer) applies this idea to inference weights, execution plans and session caches. **kvtorch brings it to training**, where values change as the model learns. The writer prepares an update in a spare slot, then publishes it by advancing a counter. A reader sees a complete update and can hold a tensor view until it finishes. The writer waits before reusing that storage.
+
+## Which training jobs benefit?
+
+Start with the data another process needs. A sub-billion-parameter video model may benefit from a shared input ring. A 70B adapter run may need only the frozen base revision and the small trainable state. For a 100B full training job, estimate how long the slowest pod keeps the other trainers paused.
+
+The [five model-size ranges](docs/adoption.md#when-to-use-kvspace-by-model-size) compare alternatives for input processing, parallel training, checkpointing and recovery. The [storage estimates](docs/adoption.md#estimate-the-bytes-at-stake) separate live memory from archive traffic.
 
 ## Read one optimizer tensor
 
