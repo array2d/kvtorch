@@ -1,0 +1,22 @@
+\documentclass[tikz,border=6pt]{standalone}
+\usetikzlibrary{arrows.meta,backgrounds}
+\definecolor{ink}{HTML}{18344C}
+\definecolor{blue}{HTML}{175F99}
+\definecolor{teal}{HTML}{136D64}
+\definecolor{orange}{HTML}{A54716}
+\tikzset{
+  every picture/.style={x=1pt,y=1pt,show background rectangle,background rectangle/.style={fill=white}},
+  every node/.style={font=\sffamily\large,text=ink,align=center,inner sep=3pt},
+  block/.style={draw=#1,fill=#1!6,rounded corners=3pt,minimum height=38pt,minimum width=128pt},
+  flow/.style={-{Stealth[length=6pt]},draw=ink,line width=0.9pt},
+  labeltext/.style={font=\sffamily\small},
+  heading/.style={font=\sffamily\bfseries\large,anchor=west}
+}
+\begin{document}
+\input{state.tex}
+\input{multinode.tex}
+\input{benchmark.tex}
+\input{fsdp.tex}
+\input{video.tex}
+\input{integrated-vs-split.tex}
+\end{document}

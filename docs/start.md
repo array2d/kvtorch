@@ -1,6 +1,8 @@
-# Build and test kvtorch
+<a id="build-and-test-kvtorch"></a>
 
-[Home](../README.md) · [When to use kvtorch](adoption.md) · [CPU quickstart](#cpu-quickstart) · [CUDA](#cuda-build-and-tests) · [Multinode](multinode.md)
+# A. Artifact and reproduction guide
+
+The artifact separates tests that run on a single host from measurements that require accelerators. Begin with a published optimizer tensor before running the [CUDA build and tests](#cuda-build-and-tests). The [recovery experiment](multinode.md#reproduce-the-recovery-checks) runs on the CPU. The [throughput comparison](benchmark.md#reproduce-the-comparison) requires two eight-GPU pods for the reported configuration.
 
 ## CPU quickstart
 
@@ -89,3 +91,19 @@ The first nine tutorials assume fixed membership, equal partitions, full replica
 Replay depends on the compute environment. Changing devices, precision or compilation can change rounding and later samples. Single-GPU tests cover process failure. See the [16-GPU experiments](multinode.md#data-and-results) for distributed coverage.
 
 [Design discussion and early experiments](https://github.com/array2d/kvtorch/issues/1)
+
+## Rebuild the paper figures
+
+The [figure sources](https://github.com/array2d/kvtorch/tree/main/docs/figures) use LaTeX and TikZ. To compile in Overleaf, upload the contents of `docs/figures/` to the project root and select `main.tex` as the main document. Each page contains one drawing. To regenerate the SVG files used in the Markdown chapters, install Tectonic and run from the repository root with Python 3.10 or later.
+
+```sh
+python3 -m pip install markdown==3.9 pymupdf==1.26.7
+make figures
+python3 site/build.py
+```
+
+The build compiles `main.tex` into `build/figures/main.pdf` and exports each page under its source name. The website uses the checked-in SVG files. Routine site builds need only Python Markdown.
+
+---
+
+[10. Discussion and conclusion](integrated-vs-split.md)

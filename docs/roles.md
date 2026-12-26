@@ -1,8 +1,14 @@
-# Four roles in a training job
+<a id="four-roles-in-a-training-job"></a>
 
-[Home](../README.md) · [Training methods](#training-methods) · [Replace a scorer](scorer.md) · [Run on two pods](multinode.md)
+# 2. Execution model
 
-Follow one tool call through an agent run. **Input** records what the agent did. **Loss** evaluates the response. **Training** recomputes the action probability under the current policy and backpropagates. **State** keeps enough information to recover, including the response if the call cannot be replayed.
+We model a training job as a set of producers and consumers. A producer writes named records. A consumer selects a record by its sample identity and the training publication it depends on. Placing two roles in one process changes the cost of their exchange. It leaves the meaning of a sample and its associated update unchanged.
+
+The [training methods](#training-methods) below apply this model to supervised learning, preference learning and reinforcement learning.
+
+## Units of work
+
+Consider one tool call in a reinforcement learning (RL) rollout. **Input** records what the agent did. **Loss** evaluates the response. **Training** recomputes the action probability under the current policy and backpropagates. **State** keeps enough information to recover, including the response if the call cannot be replayed.
 
 These roles describe responsibilities. One process can serve several roles, and one role can span several repositories.
 
@@ -11,11 +17,19 @@ These roles describe responsibilities. One process can serve several roles, and 
 - **Loss** defines the objective. Detached outputs such as teacher logits, rewards, reference scores and offline advantages can come from independent workers. Differentiable terms stay in the trainer's autograd graph. Publishing a loss scalar alone cannot transport that graph to another process.
 - **State** manages storage lifetime and recovery. The `holder` initializes the layout and holds registered GPU memory. The `checkpoint` process archives complete publications. In a cluster, a coordinator commits one snapshot across all pods.
 
-For a task graph with explicit placement, shared tensor references and worker retry, see [18 · Distributed compute](../tutorial/18-distributed-compute/).
+## Process and repository boundaries
+
+The deployment can assign a data loader, a trainer, an agent and a checkpoint writer to four different repositories. An agent can produce both a trajectory and its reward. A trainer can own the differentiable part of the loss. The checkpoint writer consumes a completed publication. For each key the contract specifies a writer, a tensor layout, the sample or step it belongs to, and the last reader that must release it.
+
+A data-parallel training process has a **rank**, its position in a fixed group. DistributedDataParallel (DDP) keeps one model replica per rank. Fully Sharded Data Parallel (FSDP2) partitions parameters. A **pod** groups local processes that share an allocation domain. A worker on another host must obtain the bytes through a transport.
+
+[Tutorial 18](../tutorial/18-distributed-compute/) separates identity from placement on two hosts. Two tasks on the receiving host reuse the same local copy of an input. A failed producer can repeat a pure operation because downstream tasks wait for the writer to exit successfully. Section 10 discusses why the same rule needs refinement for agents with external effects.
 
 ## Training methods
 
 The first seventeen rows link to runnable examples. Start with the CPU quickstart. The other sixteen support [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
+
+**Table 3.** Role assignments. Implemented workloads appear in tutorial order, followed by proposed extensions in alphabetical order.
 
 | Method | Training | Input | Loss | State |
 |---|---|---|---|---|
@@ -36,16 +50,16 @@ The first seventeen rows link to runnable examples. Start with the CPU quickstar
 | [15 · Split benchmark](../tutorial/15-split/) | Same compiled DDP decoder | One loader publishes typed windows per pod | Same compiled loss | A separate process validates and accepts the replica |
 | [16 · Video in Python](../tutorial/16-video-python/) | Compiled residual CNN with DDP | PyAV and NVDEC inside the trainer, optional prefetch | Luma reconstruction MSE | Rebuild the sample schedule from step and source digest |
 | [17 · Video in C++](../tutorial/17-video-cpp/) | Same CNN consuming mapped slots | Independent C++ NVDEC threads | Same luma objective | GPU ring ownership, CUDA completion and global snapshots |
-| Language model pretraining | Update language model | Tokenized and packed shards | Next-token cross-entropy | Shard cursor, partial sequences and LR schedule |
-| Instruction tuning or multimodal SFT | Update model or projector | Conversations, media, masks | Target tokens only | Templates, tokenizer, encoders and cursor |
-| LoRA or QLoRA | Update adapters only | Supervision or preference pairs | SFT, DPO or another objective | Base version, quantization, adapters and optimizer |
-| Reward modeling | Update scorer | Human or AI rankings | Pairwise ranking or regression | Label version and score normalization |
-| PPO, RLHF or RLAIF | Update policy and critic | Trajectories, old probabilities and values | Advantages, clipped policy, value loss and KL | Policy, critic, reference and rollout cursor |
-| Online preference learning | Update policy from new pairs | Versioned candidates | Judge rankings and preference loss | Judge version, deduplication and pair receipts |
-| Self-supervised or contrastive | Update encoder | Augmented views or image-text pairs | Contrastive or masked prediction | Negative queue, momentum encoder and sampler |
 | Diffusion | Update denoiser | Samples, conditioning, noise and timesteps | Noise or velocity error | Schedule, RNG and moving average |
-| Off-policy RL | Update actor and critic | Environment and replay samples | Temporal difference and policy objectives | Replay priorities, target networks and environment |
 | GAN | Alternate generator and discriminator | Real samples and latent variables | Adversarial objectives | Both models, optimizers and update phase |
+| Instruction tuning or multimodal SFT | Update model or projector | Conversations, media, masks | Target tokens only | Templates, tokenizer, encoders and cursor |
+| Language model pretraining | Update language model | Tokenized and packed shards | Next-token cross-entropy | Shard cursor, partial sequences and LR schedule |
+| LoRA or QLoRA | Update adapters only | Supervision or preference pairs | SFT, DPO or another objective | Base version, quantization, adapters and optimizer |
+| Off-policy RL | Update actor and critic | Environment and replay samples | Temporal difference and policy objectives | Replay priorities, target networks and environment |
+| Online preference learning | Update policy from new pairs | Versioned candidates | Judge rankings and preference loss | Judge version, deduplication and pair receipts |
+| PPO, RLHF or RLAIF | Update policy and critic | Trajectories, old probabilities and values | Advantages, clipped policy, value loss and KL | Policy, critic, reference and rollout cursor |
+| Reward modeling | Update scorer | Human or AI rankings | Pairwise ranking or regression | Label version and score normalization |
+| Self-supervised or contrastive | Update encoder | Augmented views or image-text pairs | Contrastive or masked prediction | Negative queue, momentum encoder and sampler |
 
 ## Deploy roles independently
 
@@ -66,3 +80,7 @@ All input rings currently share a batch number and a consumption cursor. Online 
 1. Match records by job, sample or trajectory ID, schema, policy and scorer version. Define when to reject, recompute or reuse stale results. The current `policy_step` covers only part of this.
 2. Track each source's acknowledged position for fan-out, out-of-order scoring and repeated use. Commit consumed IDs with training state. Record external request IDs, responses and idempotency decisions.
 3. Test substitutions and interruptions. Compare the first update with a replacement scorer. Interrupt scoring, optimization and archiving separately. Check for lost samples, duplicate updates and drift in frozen weights. Trace reproducible intermediates only as needed.
+
+---
+
+[1. Introduction](adoption.md) · [3. Tensor lifetime and publication](state.md)

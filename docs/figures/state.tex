@@ -1,0 +1,20 @@
+\begin{tikzpicture}
+\node[heading] at (0,150) {Writer};
+\node[heading] at (0,83) {Reader};
+\node[heading] at (0,16) {Slot 1};
+\node[block=blue] (prepare) at (155,150) {Write slot 0\\for step 4};
+\node[block=blue] (publish) at (316,150) {Publish step 4};
+\node[block=orange] (reuse) at (477,150) {Reuse slot 1\\for step 5};
+\node[block=teal] (pin) at (155,83) {Pin step 3};
+\node[block=teal] (read) at (316,83) {Read slot 1};
+\node[block=teal] (release) at (477,83) {Release view};
+\draw[flow] (prepare) -- (publish);
+\draw[flow] (publish) -- (reuse);
+\draw[flow] (pin) -- (read);
+\draw[flow] (read) -- (release);
+\draw[flow] (release) -- (reuse);
+\fill[teal!11] (91,2) rectangle (477,30);
+\node[text=teal] at (284,16) {Step 3 remains readable};
+\draw[teal,line width=1pt] (91,30) -- (91,2) -- (477,2) -- (477,30);
+\draw[teal,dashed] (477,30) -- (release);
+\end{tikzpicture}

@@ -1,8 +1,14 @@
-# Replace the DPO reference scorer
+<a id="replace-the-dpo-reference-scorer"></a>
 
-[Home](../README.md) · [Setup](start.md) · [DPO tutorial](../tutorial/5-dpo/)
+# 7. Replacing a reference scorer
+
+Direct preference optimization (DPO) compares a policy with a fixed reference on chosen and rejected responses. Can a cached table replace live inference without changing the first policy update? We hold the input order, initial policy and reference weights fixed. A mismatch in either score vector, the loss or any updated field rejects the substitution.
+
+## Scoring contract
 
 The [reference worker](../tutorial/5-dpo/reference/__main__.py) computes log probabilities for the chosen and rejected labels. The [trainer](../tutorial/5-dpo/training/__main__.py) reads two vectors in input order. A lookup service can replace the worker when it honors the same contract.
+
+**Table 11.** Scoring operations in execution order.
 
 | Operation | Contract |
 |---|---|
@@ -26,6 +32,10 @@ Write all three fields. `policy_step` is the latest published training step when
 ## What the comparison tests
 
 Two separate CPU processes score the same 32 Semeion digit pairs. The first computes scores for all classes with the frozen model and caches them by sample ID. The second reads the table without loading a model. Both runs use the tutorial input ring, `inputs` and `dpo_loss` and perform one AdamW update. A fixed seed initializes a nonzero reference head so classes can get different scores. Each policy starts with that head scaled by 0.8.
+
+### Result
+
+The live and cached runs agreed on both vectors for 32 pairs, the scalar loss and all 20 updated model fields. This comparison tests the effect of replacing the scorer on a consumer, including its optimizer update.
 
 ```text
 PASS 32 pairs 20 state fields
@@ -115,3 +125,7 @@ with TemporaryDirectory() as tmp:
     print("PASS", len(live[0]), "pairs", len(live[3]), "state fields")
 PYTHON
 ```
+
+---
+
+[6. Evaluation of process separation](benchmark.md) · [8. Sharded model state](fsdp.md)

@@ -31,9 +31,11 @@ header a { text-decoration:none; font-weight:600; }
 .brand img { display:block; border-radius:7px; }
 header nav { color:var(--muted); font-size:14px; display:flex; gap:16px; }
 main { min-width:0; overflow-wrap:anywhere; padding:32px 24px 80px; }
-.layout { display:grid; grid-template-columns:276px minmax(0,1fr); }
+.layout { display:grid; grid-template-columns:276px minmax(0,1fr) auto; }
 .sidebar { position:sticky; top:0; align-self:start; max-height:100vh; overflow:auto;
-           padding:26px 18px 42px; border-right:1px solid var(--line); font-size:14px; line-height:1.4; }
+           padding:26px 18px 42px; font-size:14px; line-height:1.4; overflow-wrap:anywhere; }
+.contents { border-right:1px solid var(--line); }
+.outline { grid-area:1 / 3; width:clamp(212px,18vw,268px); border-left:1px solid var(--line); }
 .sidebar summary { display:none; cursor:pointer; font-weight:600; }
 .sidebar ul { list-style:none; padding:0; margin:0 0 20px; }
 .sidebar a, .sidebar strong { display:block; padding:6px 10px; border-radius:6px; text-decoration:none; }
@@ -44,12 +46,15 @@ main { min-width:0; overflow-wrap:anywhere; padding:32px 24px 80px; }
                            color:var(--accent); font-weight:600; }
 .sidebar .sub { padding-left:24px; font-size:13px; }
 :target { scroll-margin-top:16px; }
-@media (max-width:850px) {
+@media (max-width:1000px) {
   .layout { display:block; }
-  .sidebar { position:static; max-height:none; border:0; border-bottom:1px solid var(--line); padding:0 14px; }
+  .sidebar { position:static; width:auto; max-height:none; border:0; border-bottom:1px solid var(--line); padding:0 14px; }
   .sidebar summary { display:list-item; padding:12px 10px; }
+  .outline strong { display:none; }
   .sidebar nav { max-height:60vh; overflow:auto; }
   .sidebar a { padding-block:10px; }
+}
+@media (max-width:850px) {
   header { padding:12px 16px; gap:12px; }
   header nav { gap:12px; }
   .brand { font-size:16px; gap:7px; }
@@ -62,10 +67,21 @@ h3 { font-size:18px; margin:26px 0 10px; }
 pre { background:var(--code); padding:14px 16px; overflow:auto; border-radius:8px; border:1px solid var(--line); }
 code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13.5px; }
 p code, li code, td code { background:var(--code); padding:1px 5px; border-radius:5px; }
-table { border-collapse:collapse; width:100%; margin:14px 0; display:block; overflow-x:auto; }
+table { overflow-wrap:normal; border-collapse:collapse; width:100%; margin:14px 0; display:block; overflow-x:auto; }
 th, td { border:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top; }
 th { background:var(--panel); }
 img { max-width:100%; height:auto; background:var(--bg); }
+.paper { max-width:940px; width:100%; margin:0 auto; font:17px/1.65 Georgia,serif; }
+.paper :is(h1,h2,h3,table,.actions,.chapters) { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+.paper h1 { line-height:1.25; }
+.paper p:first-child:has(> a[id]:empty) { margin:0; height:0; }
+.paper table code { font-size:0.95em; }
+.paper table { font-size:14px; line-height:1.5; }
+.paper img { display:block; width:100%; border:1px solid var(--line); background:white; padding:8px; }
+.paper p:has(> img) + p { font-size:15px; line-height:1.5; margin-bottom:26px; }
+.chapters { padding:0; list-style:none; }
+.chapters a { display:block; padding:9px 0; text-decoration:none; border-bottom:1px solid var(--line); }
+.chapters a:hover { text-decoration:underline; }
 .meta { color:var(--muted); font-size:14px; }
 .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:16px; margin:20px 0; }
 .card { border:1px solid var(--line); border-radius:10px; padding:16px; background:var(--panel);
@@ -116,27 +132,33 @@ def sidebar(groups, current, headings):
         return "<ul>" + "".join(f"<li>{item}</li>" for item in links) + "</ul>"
 
     items = list(sections(headings))
-    content = "<strong>On this page</strong>" + listing(items) if items else ""
+    outline = f"""<details class="sidebar outline" open>
+<summary>On this page</summary>
+<nav aria-label="On this page"><strong>On this page</strong>{listing(items)}</nav>
+</details>""" if items else ""
+    content = ""
     for title, url, pages in groups:
         content += link(url, title, "group")
         content += listing(link(path, label) for path, label in pages)
-    return f"""<details class="sidebar" open>
+    return f"""<details class="sidebar contents" open>
 <summary>Contents</summary>
 <nav aria-label="Contents">{content}</nav>
 </details>
+{outline}
 <script>
-const menu = document.querySelector('.sidebar');
-const narrow = matchMedia('(max-width:850px)');
-function resizeMenu() {{ menu.open = !narrow.matches; }}
-resizeMenu();
-narrow.addEventListener('change', resizeMenu);
-menu.addEventListener('click', event => {{
-  if (narrow.matches && event.target.closest('a')) menu.open = false;
-}});
+const narrow = matchMedia('(max-width:1000px)');
+for (const menu of document.querySelectorAll('.sidebar')) {{
+  const resizeMenu = () => {{ menu.open = !narrow.matches; }};
+  resizeMenu();
+  narrow.addEventListener('change', resizeMenu);
+  menu.addEventListener('click', event => {{
+    if (narrow.matches && event.target.closest('a')) menu.open = false;
+  }});
+}}
 </script>"""
 
 
-def page(title, body, source=None, *, navigation=""):
+def page(title, body, source=None, *, navigation="", paper=False):
     language = "zh" if CJK.search(body) else "en"
     edit = ""
     if source is not None:
@@ -166,7 +188,7 @@ def page(title, body, source=None, *, navigation=""):
 </header>
 {'<div class="layout">' if navigation else ''}
 {navigation}
-<main>
+<main{' class="paper"' if paper else ''}>
 {body}
 {edit}
 </main>
@@ -244,6 +266,10 @@ def summary_of(markdown_text):
 def copy_assets():
     """Copy everything that markdown links point at into /files."""
     shutil.copytree(ROOT / "site/assets", OUT / "assets", ignore=shutil.ignore_patterns(".DS_Store"))
+    for figure in (ROOT / "docs/figures").glob("*.svg"):
+        target = OUT / "files/docs/figures" / figure.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(figure, target)
     for source in sorted(TUTORIAL.rglob("*")):
         if not source.is_file() or source.name == ".DS_Store" or source.suffix == ".pyc":
             continue
@@ -312,7 +338,7 @@ def build():
     body, _ = render(rewrite(readme, ROOT / "README.md"))
     write(OUT / "index.html", page("kvtorch", body))
 
-    docs = sorted((ROOT / "docs").glob("*.md"), key=lambda path: (path.stem != "start", path.stem))
+    docs = list((ROOT / "docs").glob("*.md"))
     tutorials = sorted(
         (directory for directory in TUTORIAL.iterdir() if directory.is_dir() and not directory.name.startswith((".", "_"))),
         key=lambda directory: int(directory.name.split("-", 1)[0]) if directory.name.split("-", 1)[0].isdigit() else 999,
@@ -322,6 +348,9 @@ def build():
         readme = directory / "README.md"
         sources[directory] = readme.read_text(encoding="utf-8") if readme.exists() else ""
     titles = {path: title_of(text, path.stem) for path, text in sources.items()}
+    for doc in docs:
+        titles[doc] = re.search(r"^#{1,2} ((?:[0-9]+|A)\. .+)$", sources[doc], re.M)[1]
+    docs.sort(key=lambda doc: int(titles[doc].partition(".")[0]) if titles[doc][0].isdigit() else float("inf"))
     groups = [
         ("Docs", BASE + "docs/", [
             (f"{BASE}docs/{doc.stem}.html", titles[doc])
@@ -338,15 +367,12 @@ def build():
         target = OUT / path
         if path.endswith("/"):
             target = target / "index.html"
-        write(target, page(title, body, navigation=navigation))
+        write(target, page(title, body, navigation=navigation, paper=path.startswith("docs/")))
 
-    cards = "".join(
-        f'<a class="card" href="/kvtorch/docs/{doc.stem}.html">'
-        f'<h3>{html.escape(titles[doc])}</h3>'
-        f'<p>{html.escape(summary_of(sources[doc]))}</p></a>'
-        for doc in docs
-    )
-    guide("Docs", f'<h1>Docs</h1><div class="cards">{cards}</div>', "docs/")
+    cover = sources[docs[0]].split("## 1. ", 1)[0]
+    body, _ = render(rewrite(cover, docs[0]))
+    chapters = "".join(f'<li><a href="{url}">{html.escape(title)}</a></li>' for url, title in groups[0][2])
+    guide(title_of(cover, "Docs"), body + f'<h2>Contents</h2><ul class="chapters">{chapters}</ul>', "docs/")
     for doc in docs:
         body, headings = render(rewrite(sources[doc], doc))
         guide(titles[doc], body, f"docs/{doc.stem}.html", headings)
@@ -384,8 +410,21 @@ def build():
         print(f"warning: broken link in {page_path}: {link}", file=sys.stderr)
     print(f"site: {len(docs)} docs, {len(tutorials)} tutorials, "
           f"{len(problems)} broken links -> {OUT}")
-    return 0
+    return int(bool(problems))
+
+
+def export_figures():
+    import pymupdf
+
+    directory = ROOT / "docs/figures"
+    sources = re.findall(r"\\input\{(.+?)\.tex\}", (directory / "main.tex").read_text())
+    with pymupdf.open(ROOT / "build/figures/main.pdf") as pages:
+        for name, page in zip(sources, pages, strict=True):
+            write(directory / f"{name}.svg", page.get_svg_image())
 
 
 if __name__ == "__main__":
-    sys.exit(build())
+    if sys.argv[1:] == ["--figures"]:
+        export_figures()
+    else:
+        sys.exit(build())

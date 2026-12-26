@@ -1,0 +1,17 @@
+\begin{tikzpicture}
+\node[heading] at (0,198) {Integrated};
+\fill[blue!6,rounded corners=4pt] (0,119) rectangle (525,180);
+\node[block=blue,fill=white] (prepare) at (79,150) {Select windows};
+\node[block=blue,fill=white] (train) at (262,150) {Train};
+\node[block=blue,fill=white] (accept) at (445,150) {Accept snapshot};
+\draw[flow] (prepare) -- (train);
+\draw[flow] (train) -- (accept);
+\node[anchor=east,text=blue] at (525,198) {Trainer processes};
+\node[heading] at (0,93) {Split};
+\foreach \position/\role/\action/\colorname in {79/Loader/Select windows/teal,262/Trainers/Train/blue,445/Checkpoint/Accept snapshot/orange}{
+  \node[text=\colorname,font=\sffamily\bfseries] at (\position,65) {\role};
+  \node[block=\colorname] (task\position) at (\position,31) {\action};
+}
+\draw[flow] (task79) -- (task262);
+\draw[flow] (task262) -- (task445);
+\end{tikzpicture}

@@ -1,0 +1,13 @@
+\begin{tikzpicture}
+\node[heading] at (0,145) {Global tokens per second};
+\foreach \value in {0,100,200,300,400,500}{
+  \draw[ink!18] (100+0.77*\value,14) -- +(0,109);
+  \node[labeltext] at (100+0.77*\value,3) {\value k};
+}
+\foreach \position/\name/\rate/\amount/\colorname in {96/Integrated/465.908/{465,908}/blue,50/Split/465.323/{465,323}/teal}{
+  \node[anchor=west] at (0,\position) {\name};
+  \fill[\colorname] (100,\position-13) rectangle (100+0.77*\rate,\position+13);
+  \node[anchor=east,text=white,font=\sffamily\bfseries] at (94+0.77*\rate,\position) {\amount};
+}
+\node[labeltext,anchor=east] at (485,145) {16 A800 GPUs \quad Batch 176 per GPU};
+\end{tikzpicture}

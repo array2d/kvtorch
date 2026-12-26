@@ -1,6 +1,8 @@
-# Training state and tensor lifetime
+<a id="training-state-and-tensor-lifetime"></a>
 
-[Home](../README.md) · [Typed keys](#typed-keys-and-values) · [KVTree](#kvtree) · [Registered GPU memory](#registered-gpu-memory)
+# 3. Tensor lifetime and publication
+
+A path identifies a field. A publication number selects a consistent group of fields. A reader holds the selected allocation until its last use. The [KVTree](#kvtree) specifies the paths. The writer and reader protocol also applies to [registered GPU memory](#registered-gpu-memory) with an additional device completion requirement.
 
 ## Why give training state an address?
 
@@ -9,28 +11,6 @@ We built kvtorch so that replacing a training component would not require every 
 [deepx-infer](https://github.com/array2d/deepx-infer) applies this idea to inference. A loader can populate weights that an executor looks up alongside execution plans and session caches. In kvtorch, PyTorch still runs the model and autograd. KVSpace gives selected training state a layout that independent loaders, scorers, trainers and checkpoint writers can use. Neither application needs to compile the model in KVLang.
 
 Consider the [CPU reader](../tutorial/0-quickstart/reader/). After step 3 it can open `optimizer.0.weight.exp_avg`, the first AdamW moment for layer 0's weights. The publication counter selects slot 1, and the [typed path](#typed-keys-and-values) selects the tensor inside that slot. The reader needs no model class, optimizer object or running trainer. It needs the key, the tensor layout and the rule for deciding which update is complete.
-
-## Where does a restart begin?
-
-Suppose a single-host training group has published microbatch **13** and the latest checkpoint covers **8**.
-
-| Failure | Recovery |
-|---|---|
-| Training exits and the holder still owns valid GPU memory | Restart the entire group at **14** |
-| Registered memory is also lost | Restore the complete archive in a fresh directory and replay from **9** |
-| Only the checkpoint process exits | Training continues. Restart the archiver to select a complete publication |
-
-The trainer publishes parameters, gradients, AdamW state and the consumed batch together. A restart can recover partial gradient accumulation. See the [single-host procedure](../tutorial/1-ddp-vit/README.md#recovery). For sharded models, see [FSDP2 checkpoint ownership](fsdp.md#one-checkpoint-across-ranks). For multiple pods the [global manifest](multinode.md#resume-and-failure-boundaries) selects the common checkpoint.
-
-## From allocation to publication
-
-KVSpace allocates memory and lets a process address the value by its full key or by an anchor plus a subkey. kvtorch gives those allocations tensor shapes, dtypes, readable versions and reuse rules.
-
-1. The writer prepares the next state while readers use the previous complete one.
-2. Once writes and device work finish, Training advances `/training/published`. This also acknowledges input consumption. The separate `step` field counts actual AdamW updates.
-3. Readers select storage by publication and hold views until finished. The writer waits for the last reader before reusing an old slot.
-
-A sampler on the same GPU maps the published registered weights directly. Input transfers, gradient synchronization and host archiving still move data. The CPU example copies persistent state between slots. A slow scorer or long-lived view can stall a writer.
 
 ## Typed keys and values
 
@@ -71,17 +51,23 @@ with connect(directory) as space:
     assert rules["models"][7]["weight"] == 0.75
 ```
 
-## Implementation
+## From allocation to publication
 
-| Module | Responsibility |
-|---|---|
-| [deepx-heap-cuda bindings](https://github.com/array2d/deepx-heap-cuda/tree/5e50bfb39038f79c76993be9fd1d129467499bfb/bindings/py) | Allocate GPU memory, export and revoke handles and map read-only or writable storage independently of KVSpace and PyTorch |
-| [KVSpace bindings](https://github.com/array2d/kvspace/tree/47b3c62076cbce435fd8b22ce22896798e05ac4c/bindings/py) | Address and allocate values, read and write XValue attributes and map host memory |
-| [keys.py](../kvtorch/keys.py) | Encode typed path segments and translate dotted field names |
-| [config.py](../kvtorch/config.py) | Read and write typed configuration trees |
-| [kvspace.py](../kvtorch/kvspace.py) | Manage slot locks, counters, wakeups and GPU handle publication. A mapping retains its shared lock until the last view disappears |
-| [kvtorch.py](../kvtorch/kvtorch.py) | Map memory to PyTorch tensors, bind AdamW, read and write state and operate input rings |
-| [activations.py](../kvtorch/activations.py) | Save values for backward and optionally trace operator outputs into a host slot |
+KVSpace allocates memory and lets a process address the value by its full key or by an anchor plus a subkey. kvtorch gives those allocations tensor shapes, dtypes, readable versions and reuse rules.
+
+1. The writer prepares the next state while readers use the previous complete one.
+2. Once writes and device work finish, Training advances `/training/published`. This also acknowledges input consumption. The separate `step` field counts actual AdamW updates.
+3. Readers select storage by publication and hold views until finished. The writer waits for the last reader before reusing an old slot.
+
+![A writer publishes step 4 while a reader holds slot 1 at step 3.](figures/state.svg)
+
+**Figure 1.** Publication and reclamation in the two-slot CPU example. Step 4 can become visible while a reader holds step 3. Step 5 waits for that reader before writing slot 1.
+
+### Safety argument
+
+Let `p` denote the latest publication in a two-slot record. A reader selects `p mod 2` under the access lock and pins that slot before releasing the lock. The writer prepares `(p + 1) mod 2`. It must obtain exclusive access to that slot before reuse. A crash before publication leaves `p` as the latest readable version. After publication, a new reader can observe the completed writes, and a reader of the old slot still excludes a conflicting writer. This argument assumes a single publisher, surviving allocations and completion of device work before publication. A reader that never releases its view can block progress indefinitely.
+
+A sampler on the same GPU maps the published registered weights directly. Input transfers, gradient synchronization and host archiving still move data. The CPU example copies persistent state between slots. A slow scorer or long-lived view can stall a writer.
 
 ## Tensor lifetime
 
@@ -111,6 +97,55 @@ with connect(directory) as space:
 14. After backward, rebind parameter storage and increment tensor versions. Preserve parameter objects and gradient accumulators so DDP hooks remain valid.
 15. Each exiting process releases its own mappings. The holder can outlive the trainer. A complete archive provides a separate recovery point when physical memory is lost.
 16. For standalone checkpoints, acquire the archive destination, then lock the current progress, model and gradient slots in one connection. Copy outside the connection lock. Publish only after the archiver's CUDA stream finishes. A partial copy stays invisible.
+
+## Where does a restart begin?
+
+Suppose a single-host training group has published microbatch **13** and the latest checkpoint covers **8**.
+
+**Table 4.** Recovery after microbatch 13 with an archive at 8, by failure type.
+
+| Failure | Recovery |
+|---|---|
+| Only the checkpoint process exits | Training continues. Restart the archiver to select a complete publication |
+| Registered memory is also lost | Restore the complete archive in a fresh directory and replay from **9** |
+| Training exits and the holder still owns valid GPU memory | Restart the entire group at **14** |
+
+The trainer publishes parameters, gradients, AdamW state and the consumed batch together. A restart can recover partial gradient accumulation. See the [single-host procedure](../tutorial/1-ddp-vit/README.md#recovery). For sharded models, see [FSDP2 checkpoint ownership](fsdp.md#one-checkpoint-across-ranks). For multiple pods the [global manifest](multinode.md#resume-and-failure-boundaries) selects the common checkpoint.
+
+## Registered GPU memory
+
+In tutorials 1–9 the holder registers the local leader's parameters, gradients and AdamW moments. Other ranks keep standard replicas. The sampler directly reads committed weights. The holder, local leader, sampler and checkpoint writer need the same physical GPU, user and network namespace.
+
+The holder uses [deepx-heap-cuda](https://github.com/array2d/deepx-heap-cuda) to allocate two model slots and two gradient slots. Tensors are aligned to 256 bytes. Each registered XValue has `storage=3` and a 96-byte handle with offset and length. Tag 1 is `[96]uint8`. Tag 3 stores shape and dtype. `ready` means every handle was written. Opening the handle establishes whether it is still usable.
+
+After microbatch 5 and two updates, the host and gradient slots are 1 and the model slot is 0. Microbatch 6 writes gradient slot 0 and model slot 1. A crash during the update leaves batch 5 intact. An overflow that skips the update keeps model slot 0.
+
+With float32 weights, gradients and two moments, registered storage costs 4 arrays × 4 bytes × 2 slots = 32 bytes per parameter element. Budget separately for alignment, activations, other replicas and communication.
+
+```python
+from kvtorch.kvtorch import open_tensor
+
+weight = open_tensor(directory, "parameter.heads.head.weight")
+gradient = open_tensor(directory, "gradient.heads.head.weight")
+```
+
+Each open selects a publication independently. To read a consistent group, call `read_device_state(kvspace, "model")` and `read_device_state(kvspace, "gradient")` within one `connect`. Writing a read-only mapping triggers a CUDA access error. Release all references, including slices, before slot reuse.
+
+Zero-copy publication and reading apply to registered tensors on the same GPU. The holder restores them from host storage on startup. Archiving, input transfers, sampling outputs, overflow detection and distributed communication still move data. The registered optimizer supports dense single-group AdamW with every parameter participating in each batch.
+
+## Implementation
+
+**Table 5.** Implementation responsibilities by module name.
+
+| Module | Responsibility |
+|---|---|
+| [activations.py](../kvtorch/activations.py) | Save values for backward and optionally trace operator outputs into a host slot |
+| [config.py](../kvtorch/config.py) | Read and write typed configuration trees |
+| [deepx-heap-cuda bindings](https://github.com/array2d/deepx-heap-cuda/tree/5e50bfb39038f79c76993be9fd1d129467499bfb/bindings/py) | Allocate GPU memory, export and revoke handles and map read-only or writable storage independently of KVSpace and PyTorch |
+| [keys.py](../kvtorch/keys.py) | Encode typed path segments and translate dotted field names |
+| [KVSpace bindings](https://github.com/array2d/kvspace/tree/47b3c62076cbce435fd8b22ce22896798e05ac4c/bindings/py) | Address and allocate values, read and write XValue attributes and map host memory |
+| [kvspace.py](../kvtorch/kvspace.py) | Manage slot locks, counters, wakeups and GPU handle publication. A mapping retains its shared lock until the last view disappears |
+| [kvtorch.py](../kvtorch/kvtorch.py) | Map memory to PyTorch tensors, bind AdamW, read and write state and operate input rings |
 
 ## KVTree
 
@@ -205,23 +240,6 @@ This queue is a design option. The current counter helpers provide loads and sto
 
 The standalone writer's `--interval` counts microbatches since the last archived `consumed` and defaults to 8. It selects the newest complete batch after each interval and always archives the final batch. Training can proceed without acknowledgement until a pinned slot needs reuse. Never combine weights from batch 8 with a cursor from batch 13.
 
-## Registered GPU memory
+---
 
-In tutorials 1–9 the holder registers the local leader's parameters, gradients and AdamW moments. Other ranks keep standard replicas. The sampler directly reads committed weights. The holder, local leader, sampler and checkpoint writer need the same physical GPU, user and network namespace.
-
-The holder uses [deepx-heap-cuda](https://github.com/array2d/deepx-heap-cuda) to allocate two model slots and two gradient slots. Tensors are aligned to 256 bytes. Each registered XValue has `storage=3` and a 96-byte handle with offset and length. Tag 1 is `[96]uint8`. Tag 3 stores shape and dtype. `ready` means every handle was written. Opening the handle establishes whether it is still usable.
-
-After microbatch 5 and two updates, the host and gradient slots are 1 and the model slot is 0. Microbatch 6 writes gradient slot 0 and model slot 1. A crash during the update leaves batch 5 intact. An overflow that skips the update keeps model slot 0.
-
-With float32 weights, gradients and two moments, registered storage costs 4 arrays × 4 bytes × 2 slots = 32 bytes per parameter element. Budget separately for alignment, activations, other replicas and communication.
-
-```python
-from kvtorch.kvtorch import open_tensor
-
-weight = open_tensor(directory, "parameter.heads.head.weight")
-gradient = open_tensor(directory, "gradient.heads.head.weight")
-```
-
-Each open selects a publication independently. To read a consistent group, call `read_device_state(kvspace, "model")` and `read_device_state(kvspace, "gradient")` within one `connect`. Writing a read-only mapping triggers a CUDA access error. Release all references, including slices, before slot reuse.
-
-Zero-copy publication and reading apply to registered tensors on the same GPU. The holder restores them from host storage on startup. Archiving, input transfers, sampling outputs, overflow detection and distributed communication still move data. The registered optimizer supports dense single-group AdamW with every parameter participating in each batch.
+[2. Execution model](roles.md) · [4. Distributed commit protocol](control.md)

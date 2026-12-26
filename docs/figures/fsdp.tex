@@ -1,0 +1,13 @@
+\begin{tikzpicture}
+\node[heading] at (0,144) {Rank-local state};
+\node[heading] at (184,144) {Pod archives};
+\node[heading] at (387,144) {Global commit};
+\foreach \position/\pod/\ranks in {100/0/{0--7},32/1/{8--15}}{
+  \node[block=blue] (rank\pod) at (68,\position) {Ranks \ranks\\8 shard sets};
+  \node[block=teal,minimum width=154pt] (archive\pod) at (264,\position) {Pod \pod\\604.07 GB};
+  \draw[flow] (rank\pod) -- (archive\pod);
+}
+\node[block=orange,minimum height=60pt] (manifest) at (455,66) {Manifest\\2 pod receipts};
+\draw[flow] (archive0) -| (manifest);
+\draw[flow] (archive1) -| (manifest);
+\end{tikzpicture}

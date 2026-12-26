@@ -74,3 +74,9 @@ test-video:
 
 test-video-ring:
 	$(PYTHON) tests/video_ring.py
+
+.PHONY: figures
+figures:
+	mkdir -p build/figures
+	cd docs/figures && tectonic --untrusted --outdir ../../build/figures main.tex
+	$(PYTHON) site/build.py --figures

@@ -1,0 +1,14 @@
+\begin{tikzpicture}
+\node[block=blue,minimum width=256pt] (coordinator) at (270,210) {Coordinator and TCPStore\\Target, receipts, global commit};
+\foreach \index/\position in {0/116,1/424}{
+  \fill[blue!4,rounded corners=5pt] (\position-113,0) rectangle (\position+113,158);
+  \node[heading] at (\position-109,139) {Pod \index};
+  \node[block=teal,minimum width=180pt] (controller\index) at (\position,103) {Local controller\\and KVSpace};
+  \node[block=orange,minimum width=90pt] (trainer\index) at (\position+51-102*\index,35) {Trainers};
+  \node[block=blue,minimum width=98pt] (save\index) at (\position-49+98*\index,35) {Checkpoint};
+  \draw[flow,Stealth-Stealth] (controller\index.south) -- (save\index.north);
+  \draw[flow,Stealth-Stealth] (controller\index.south) -- (trainer\index.north);
+  \draw[flow,Stealth-Stealth] (controller\index.north) -- (\position,210) -- (coordinator);
+}
+\draw[flow,Stealth-Stealth] (trainer0) -- node[above,labeltext] {NCCL} (trainer1);
+\end{tikzpicture}

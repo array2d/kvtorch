@@ -1,0 +1,12 @@
+\begin{tikzpicture}
+\node[heading] at (0,171) {Decoder};
+\node[heading] at (370,171) {Training process};
+\node[block=blue,minimum width=146pt] (decode) at (76,127) {Decode H.264\\and pack planes};
+\node[block=teal,minimum width=146pt] (slot) at (260,127) {Shared slot\\$n\bmod S$};
+\node[block=orange,minimum width=146pt] (train) at (444,127) {Read view\\and run update};
+\draw[flow] (decode) -- (slot);
+\draw[flow] (slot) -- (train);
+\draw[flow] (76,102) -- (76,77) -- node[above,labeltext] {Publish $n+1$ after packing finishes} (444,77) -- (444,102);
+\draw[flow] (478,102) -- (478,29) -- node[above,labeltext] {Acknowledge $n+1$ after the CUDA event} (42,29) -- (42,102);
+\node[labeltext] at (260,0) {The decoder can reuse slot $n\bmod S$ for batch $n+S$ after acknowledgment.};
+\end{tikzpicture}
