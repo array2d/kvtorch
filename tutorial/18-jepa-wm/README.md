@@ -134,3 +134,68 @@ archive/{snapshot}
     gradient/{...}
     optimizer/{path}/{step,exp_avg,exp_avg_sq}
 ```
+
+## Seed 234 results (A800 pods)
+
+Single seed 234, 50 epochs, 16×A800-SXM4-80GB, PyTorch 2.7.0+cu126, NCCL 2.26.2, BF16 autocast, DDP, KVSpace registered state.
+
+Training throughput (measured per step in `losses.csv`):
+
+| Metric | Value |
+|---|---|
+| Global batch | 128 (8 per GPU) |
+| Batches per epoch | 418 |
+| Optimizer steps | 20,900 |
+| Mean step compute time | 188–191 ms |
+| Mean input fetch time | 3.0–3.1 ms |
+| Mean checkpoint pause time | 1.5–2.4 ms |
+| Pure training compute (16 GPUs) | 4,144 s = 69.1 min |
+| Wall time including 50 global checkpoint commits and pauses | 4,326 s = 72.1 min |
+| Mean epoch compute time | 82.9 s |
+| Peak GPU memory (trainer allocated / reserved) | 8,254 MiB / 9,360 MiB |
+
+Compare with the paper Table 6: 16×H100, 50 epochs, 1 minute per epoch, 50 minutes total, about 13.3 GPU-hours. This run on 16×A800 consumed 4,326 s wall time = 4,326 × 16 / 3600 = 19.2 GPU-hours. The A800 has lower BF16 throughput than the H100, and the frozen DINOv2 ViT-S/14 encoder forward pass runs on every step inside the autocast context.
+
+Training loss (L2 distance on latent features, mean over one epoch, from `losses.csv`):
+
+| Epoch | Mean loss |
+|---|---:|
+| 1 | 0.50018 |
+| 2 | 0.06814 |
+| 3 | 0.04554 |
+| 4 | 0.03687 |
+| 5 | 0.03131 |
+| 25 | 0.01324 |
+| 30 | 0.01072 |
+| 35 | 0.01014 |
+| 40 | 0.00953 |
+| 45 | 0.00910 |
+| 50 | 0.00836 |
+
+Planning evaluation (official CEM planner, `wall_L2_cem_sourcerandstate_H6_nas6_ctxt2`, 96 episodes per epoch, seed 1). Five selected checkpoints of seed 234:
+
+| Epoch | Success rate |
+|---|---:|
+| 25 | 82.29% |
+| 30 | 80.21% |
+| 35 | 81.25% |
+| 40 | 83.33% |
+| 45 | 81.25% |
+| 50 | 80.21% |
+
+Mean of the six evaluated epochs = 81.42%, sample standard deviation = 1.22%. The paper Table 2 reports JEPA-WM 78.8% ± 3.9 and DINO-WM 64.1% ± 4.6 for the last-ten-epoch mean over three training seeds; this single seed lands within the paper's range but is not a three-seed reproduction.
+
+Official weights local evaluation (96 episodes, seed 1): JEPA-WM 78.13% (75/96), DINO-WM 63.54% (61/96), matching the paper's ordering and magnitude.
+
+Original vs kvtorch:
+
+| Experiment | Success rate |
+|---|---:|
+| Paper JEPA-WM (Table 2) | 78.8% ± 3.9 |
+| Paper DINO-WM (Table 2) | 64.1% ± 4.6 |
+| Official JEPA-WM weights, local | 78.13% |
+| Official DINO-WM weights, local | 63.54% |
+| kvtorch JEPA-WM single seed (seed 234, 6 checkpoints) | 81.42% ± 1.22% |
+| kvtorch JEPA-WM three seeds | not run (resource limit) |
+
+Remaining gap items: three independent training seeds not completed; last-ten-epoch evaluation for epochs 1–20 and 41–50 not run (each epoch costs about 20 minutes of evaluation on 8 GPUs); pretrained-feature caching experiment not run.
