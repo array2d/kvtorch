@@ -35,6 +35,16 @@ The bundled multi-pod launchers start roles with `sys.executable`. Changing a ro
 
 The processes still need compatible storage layouts, access to the same local run directory and locks, and agreement on when a reader may release storage. For shared GPU allocations, they also need compatible driver support and access to the same physical device. A virtual environment isolates Python packages. Host drivers remain shared.
 
+## Parallel Python execution
+
+When CPython enables the Global Interpreter Lock (GIL), only one thread at a time can execute Python bytecode in a given interpreter. Each role running in a separate process has its own lock. Independent roles can use different cores even when launched from the same virtual environment. Many native PyTorch operations already release the lock. Free-threaded CPython builds can also run Python threads in parallel when the GIL is disabled.
+
+Consider a rollout worker that simulates independent environments in Python. Two workers can advance different environments concurrently using the same published policy. Each worker needs an exclusive output slot or key. The trainer must still match each trajectory to the policy that produced it. In [tutorial 7](../tutorial/7-agent-rl/), the sampler waits for the previous training publication. Adding processes cannot remove that dependency. A parallel rollout experiment could split environments within a policy step while preserving the existing policy check.
+
+**What the examples establish.** The [decoder benchmark](benchmark.md) prepares inputs before timing. The [video comparison](video.md) uses multiple DataLoader processes on one side and C++ decoder threads on the other. Neither measures the speedup from running Python bytecode in separate interpreters.
+
+**How to test it.** Run the same Python-heavy workload with one worker, then with multiple threads in one interpreter, then with the same number of worker processes. Keep the CPU budget, native thread counts, input order, policy weights and total work fixed. Use the same KVSpace slots throughout. Compare completed trajectories per second, trainer wait, CPU use by core and end-to-end update time. Check that the same samples and policy steps reach the trainer. To measure the contribution of KVSpace separately, hold the process layout fixed and compare the existing transfer method with mapped slots.
+
 ## Units of work
 
 Consider one tool call in a reinforcement learning (RL) rollout. **Input** records what the agent did. **Loss** evaluates the response. **Training** recomputes the action probability under the current policy and backpropagates. **State** keeps enough information to recover, including the response if the call cannot be replayed.

@@ -20,6 +20,12 @@ We study a design in which the application defines these three rules. KVSpace al
 
 Process isolation lets each role load its own libraries. KVSpace gives those processes a common place to exchange typed tensors. If small messages suffice, a queue or a remote procedure call may be simpler. Consider KVSpace when local readers also need to reuse large batches or borrow published weights. Test the upgrade by changing only the trainer environment, replaying fixed inputs and comparing the teacher outputs or rollout records before checking the next optimizer update. [Section 2](roles.md#one-job-multiple-python-environments) describes the compatibility requirements.
 
+### When Python work leaves the GPU waiting
+
+Profile the work between GPU launches. If Python loops for sample selection, environment simulation or reward calculation delay the next update, test parallel producers on spare CPU cores. Start with PyTorch DataLoader workers for ordinary input processing. Try KVSpace when several independently deployed roles need to reuse the same large tensors or control when a reader releases them.
+
+[Separate interpreters](roles.md#parallel-python-execution) can execute independent Python work concurrently even when they use identical packages. Measure the effect on completed updates per second, including the wait for producers and the cost of publishing each batch.
+
 ### Research questions
 
 1. **What makes a view safe?** [Section 2](roles.md) and [3](state.md) specify the unit of publication and the point at which a writer can reclaim storage.

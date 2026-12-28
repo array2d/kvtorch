@@ -20,6 +20,12 @@ Suppose a custom inference operator only ships for CPython 3.8. The training tea
 
 The 3.8 example requires a compatible native adapter. The current Python packages have higher minimum versions. See [how to isolate dependencies within one job](docs/roles.md#one-job-multiple-python-environments).
 
+## Run Python work on multiple cores
+
+**Separate processes let one training job run Python code on several CPU cores at once.** On a standard CPython build, each process has its own Global Interpreter Lock (GIL). While the trainer runs Python for batch 12, a loader can prepare batch 13 on another core. Both processes can use the same virtual environment.
+
+The loader can publish a tensor in a KVSpace slot and pass its key and batch number to the trainer. The trainer can read the mapped bytes without serializing the whole batch. The potential gain is higher job throughput. A single Python thread still executes at its usual speed. [The current experiments do not isolate this effect.](docs/roles.md#parallel-python-execution)
+
 ## Which training jobs benefit?
 
 Start with the data another process needs. A sub-billion-parameter video model may benefit from a shared input ring. A 70B adapter run may need only the frozen base revision and the small trainable state. For a 100B full training job, estimate how long the slowest pod keeps the other trainers paused.
