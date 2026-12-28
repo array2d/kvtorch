@@ -16,7 +16,9 @@ Our starting point was [KVLang](https://kvlang.com/). Its runtime uses [KVSpace]
 
 In [JEPA-WM on Wall](tutorial/18-jepa-wm/), a world model predicts how a move will change the agent’s view. A planner uses those predictions to steer through a gap and stop near the goal. Training on two pods with 16 NVIDIA A800 GPUs took **72.1 minutes for 50 epochs**, including 50 global checkpoint commits.
 
-After training ended, a separate evaluator loaded six archived snapshots on one eight-GPU pod. The planner reached the goal in **80 of 96 episodes at epoch 40** and **79 of 96 at epoch 50**. The team could repeat an evaluation with a different GPU count without restarting training. [Compare the six checkpoints and the epoch 50 rerun](tutorial/18-jepa-wm/#planning-results).
+After training ended, a separate evaluator loaded six archived snapshots on one eight-GPU pod. The planner reached the goal in **80 of 96 episodes at epoch 40** and **79 of 96 at epoch 50**.
+
+[Watch all 96 Wall replays](https://array2d.github.io/kvtorch/tutorials/18-jepa-wm/#wall-replays) · [Compare the six checkpoints](tutorial/18-jepa-wm/#planning-results)
 
 ## One training job, separate Python environments
 

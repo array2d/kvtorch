@@ -2,6 +2,16 @@
 
 Train a world model on two pods, then use a separate planner to guide an agent through a gap in a wall. Compare six saved models on the same 96 evaluation episodes.
 
+## Wall replays
+
+Watch the red dot move through the gap. These 96 episodes come from the **epoch 50** checkpoint evaluated on eight GPUs. The simulator counts a success when the agent finishes less than 4.5 units from its goal. The video shows the agent and the wall. The goal position is hidden.
+
+<div id="wall-player"></div>
+
+**Compare two failures.** In episode 3 the agent stays on the left side of the wall. In episode 14 it crosses the gap but finishes too far from the goal.
+
+[Original MP4 files](report/trajectories/) · [Wall training dataset](https://osf.io/bmw48/files/osfstorage/678ac8fff57516fd9edd6046) · [Simulator and success rule](https://github.com/facebookresearch/jepa-wms/blob/13cf1d9c7e476f53c17714d2e0f1dc239a883ce0/evals/simu_env_planning/envs/wall_gym_wrap.py#L60-L66)
+
 ## What does the agent learn?
 
 Imagine the goal is straight ahead, across a wall. Moving toward it leads into the wall. Moving sideways first can lead to the opening. How can an agent compare those moves before it takes one?
@@ -10,7 +20,7 @@ Imagine the goal is straight ahead, across a wall. Moving toward it leads into t
 
 **Planning tests a new route in the simulator.** The evaluator samples a start and a goal on opposite sides of the wall. In each of 30 rounds, the cross-entropy method (CEM) planner scores 300 candidate six-step action sequences against the goal in feature space. The planner uses the best 10 candidates to refine its sampling distribution.
 
-**What does a replay show?** The [evaluator](https://github.com/facebookresearch/jepa-wms/blob/13cf1d9c7e476f53c17714d2e0f1dc239a883ce0/evals/simu_env_planning/planning/plan_evaluator.py#L533-L559) executes the chosen actions and records the simulator’s observations in `video_agent_goal_*.mp4`. The world model predicts features internally. The red dot can pass through the opening and still miss the goal. [Wall counts a success](https://github.com/facebookresearch/jepa-wms/blob/13cf1d9c7e476f53c17714d2e0f1dc239a883ce0/evals/simu_env_planning/envs/wall_gym_wrap.py#L60-L66) when the final position is less than 4.5 simulator units from the goal.
+**Where do the videos come from?** The world model predicts features. The [JEPA-WM evaluator](https://github.com/facebookresearch/jepa-wms/blob/13cf1d9c7e476f53c17714d2e0f1dc239a883ce0/evals/simu_env_planning/planning/plan_evaluator.py#L533-L559) executes the chosen actions in Wall and records the simulator’s observations. Each [replay](https://array2d.github.io/kvtorch/tutorials/18-jepa-wm/#wall-replays) contains 31 frames at 30 frames per second. The success and failure labels come from the simulator.
 
 ## Planning results
 
@@ -53,7 +63,9 @@ The role directories can run from independent checkouts. The dataloader, trainer
 
 ## Prepare each pod
 
-Requirements: eight NVIDIA A800 GPUs per pod, PyTorch 2.7, the official `facebookresearch/jepa-wms` source at commit `13cf1d9c7e476f53c17714d2e0f1dc239a883ce0`, the Wall dataset (`wall_single.zip` from `huggingface.co/datasets/facebook/jepa-wms`), the official DINOv2 ViT-S/14 cache and the upstream Python dependencies (`tensordict`, `gym`, `opencv-python`, `einops`). Use `/ephstorage` on both pods for the data, source and cache.
+Requirements: eight NVIDIA A800 GPUs per pod, PyTorch 2.7, the official `facebookresearch/jepa-wms` source at commit `13cf1d9c7e476f53c17714d2e0f1dc239a883ce0`, the official DINOv2 ViT-S/14 cache and the upstream Python dependencies (`tensordict`, `gym`, `opencv-python`, `einops`). Use `/ephstorage` on both pods for the data, source and cache.
+
+[Download wall_single.zip (1.67 GB)](https://osf.io/download/49rnx/) from the [DINO-WM project](https://github.com/gaoyuezhou/dino_wm#datasets). Extract the training data so that `$JEPAWM_DSET/wall_single/obses/` contains the recorded episodes.
 
 ```sh
 t=tutorial/18-jepa-wm

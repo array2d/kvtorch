@@ -263,6 +263,126 @@ def summary_of(markdown_text):
     return ""
 
 
+def wall_replays(directory):
+    videos = []
+    for path in (directory / "report/trajectories").iterdir():
+        number, outcome = re.fullmatch(r"ep_(\d+)_(succ|fail)\.mp4", path.name).groups()
+        videos.append((int(number), {"succ": "success", "fail": "failure"}[outcome], path))
+    videos.sort()
+    if [number for number, _, _ in videos] != list(range(96)) or sum(result == "success" for _, result, _ in videos) != 79:
+        raise ValueError("Expected Wall episodes 0–95 with 79 successes")
+    episodes = "".join(
+        f'<a href="{BASE}files/{path.relative_to(ROOT).as_posix()}" data-outcome="{outcome}" '
+        f'aria-label="Episode {number}, {outcome}">{number:02}</a>'
+        for number, outcome, path in videos
+    )
+    return """
+<style>
+#wall-player { container-type:inline-size; font-size:14px; font-variant-numeric:tabular-nums; }
+#wall-player button, #wall-player select { font:inherit; font-weight:600; color:inherit; background:var(--bg);
+  border:1px solid var(--line); border-radius:7px; padding:6px 10px; cursor:pointer; }
+#wall-player button:hover, #wall-player select:hover { border-color:var(--accent); }
+#wall-player button[aria-pressed=true] { background:var(--fg); border-color:var(--fg); color:var(--bg); }
+#wall-player [data-outcome=success] { --result:#126b50; --wash:#e1f4ed; }
+#wall-player [data-outcome=failure] { --result:#a03b15; --wash:#ffeadb; }
+@media (prefers-color-scheme:dark) {
+  #wall-player [data-outcome=success] { --result:#87dfc2; --wash:#13372e; }
+  #wall-player [data-outcome=failure] { --result:#ffba8d; --wash:#46271b; }
+}
+.wall-view { display:grid; gap:18px; padding:18px; background:var(--panel); border:1px solid var(--line); border-radius:12px; }
+.wall-film { width:min(100%,300px); margin:auto; }
+.wall-film video { display:block; width:100%; aspect-ratio:1; background:white; border-radius:6px; border:1px solid var(--line); }
+.wall-controls, .wall-filters, .wall-label { display:flex; gap:6px; align-items:center; justify-content:space-between; }
+.wall-label { margin-bottom:10px; font-weight:600; }
+.wall-label span { color:var(--result); }
+.wall-controls { margin-top:10px; }
+.wall-controls button { flex:1; white-space:nowrap; }
+#wall-player .wall-controls :is(button, select) { padding-inline:6px; }
+.wall-filters { justify-content:start; flex-wrap:wrap; margin-bottom:12px; }
+.wall-filters button[data-outcome]::before { content:""; display:inline-block; width:9px; height:9px;
+  background:var(--result); border-radius:50%; margin-right:6px; }
+.wall-filters button[aria-pressed=true]::before { background:var(--wash); }
+.wall-grid { display:grid; grid-template-columns:repeat(8,1fr); gap:5px; }
+.wall-grid a { border-radius:5px; text-decoration:none; background:var(--wash); color:var(--result);
+  text-align:center; font-weight:600; line-height:34px; }
+.wall-grid a[data-outcome=failure] { text-decoration:underline; text-underline-offset:3px; }
+.wall-grid a[aria-current], .wall-grid a:hover { outline:2px solid var(--result); outline-offset:-2px; }
+.wall-grid a[aria-current] { background:var(--result); color:var(--wash); }
+@container (min-width:700px) {
+  .wall-view { grid-template-columns:minmax(224px,34%) 1fr; gap:24px; align-items:start; }
+  .wall-grid { grid-template-columns:repeat(12,1fr); }
+}
+@container (max-width:415px) {
+  .wall-view { padding:10px; }
+  #wall-player .wall-filters button { padding:6px; font-size:13px; flex:auto; }
+}
+</style>
+<section id="wall-player" aria-label="Wall episode player">
+<div class="wall-view">
+  <div class="wall-film">
+    <div class="wall-label"><span aria-live="polite"></span><a download>MP4 ↓</a></div>
+    <video muted loop playsinline aria-label="Wall simulation"></video>
+    <div class="wall-controls">
+      <button aria-label="Previous episode">←</button><button>Play</button>
+      <button aria-label="Next episode">→</button>
+      <select aria-label="Playback speed"><option value="0.25">0.25×</option><option value="0.5" selected>0.5×</option><option value="1">1×</option></select>
+    </div>
+  </div>
+  <div>
+    <div class="wall-filters" role="group" aria-label="Filter episodes">
+      <button aria-pressed="true">All 96</button>
+      <button data-outcome="success" aria-pressed="false">Success 79</button>
+      <button data-outcome="failure" aria-pressed="false">Failure 17</button>
+    </div>
+    <div class="wall-grid" role="group" aria-label="Episodes">""" + episodes + """</div>
+  </div>
+</div>
+</section>
+<script type="module">
+const player = document.querySelector('#wall-player');
+const film = player.querySelector('.wall-film');
+const video = player.querySelector('video');
+const label = player.querySelector('.wall-label span');
+const speed = player.querySelector('select');
+const [previous, play, next] = player.querySelectorAll('.wall-controls button');
+const filters = player.querySelectorAll('.wall-filters button');
+const episodes = [...player.querySelectorAll('.wall-grid a')];
+let visible = episodes;
+let current = episodes[0];
+function showEpisode(episode, autoplay = true) {
+  current.removeAttribute('aria-current');
+  current = episode;
+  current.setAttribute('aria-current', 'true');
+  label.dataset.outcome = episode.dataset.outcome;
+  label.textContent = 'Episode ' + episode.textContent + ' · ' + (episode.dataset.outcome === 'success' ? 'Success' : 'Failure');
+  player.querySelector('[download]').href = episode.href;
+  video.src = episode.href;
+  video.defaultPlaybackRate = video.playbackRate = Number(speed.value);
+  video.autoplay = autoplay;
+}
+for (const filter of filters) filter.onclick = () => {
+  for (const button of filters) button.setAttribute('aria-pressed', String(button === filter));
+  const outcome = filter.dataset.outcome;
+  visible = episodes.filter(episode => !outcome || episode.dataset.outcome === outcome);
+  for (const episode of episodes) episode.hidden = !visible.includes(episode);
+  if (current.hidden) showEpisode(visible[0]);
+};
+for (const episode of episodes) episode.onclick = event => {
+  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+  event.preventDefault();
+  showEpisode(episode);
+  film.scrollIntoView({block:'nearest'});
+};
+previous.onclick = () => showEpisode(visible.at(visible.indexOf(current) - 1));
+next.onclick = () => showEpisode(visible[(visible.indexOf(current) + 1) % visible.length]);
+play.onclick = () => video.paused ? video.play() : video.pause();
+video.onplay = () => play.textContent = 'Pause';
+video.onpause = () => play.textContent = 'Play';
+speed.onchange = () => video.playbackRate = Number(speed.value);
+showEpisode(current, !matchMedia('(prefers-reduced-motion: reduce)').matches);
+</script>"""
+
+
 def copy_assets():
     """Copy everything that markdown links point at into /files."""
     shutil.copytree(ROOT / "site/assets", OUT / "assets", ignore=shutil.ignore_patterns(".DS_Store"))
@@ -395,6 +515,8 @@ def build():
         headings = []
         if readme.exists():
             body, headings = render(rewrite(sources[directory], readme))
+            if directory.name == "18-jepa-wm":
+                body = body.replace('<div id="wall-player"></div>', wall_replays(directory))
         else:
             members = [path.relative_to(directory).as_posix() for path in sorted(directory.rglob("*"))
                        if path.is_file() and path.name != ".DS_Store"]
