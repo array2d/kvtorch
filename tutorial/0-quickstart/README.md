@@ -7,8 +7,9 @@ Train a small PyTorch network for three updates, exit, then read an AdamW tensor
 Follow [CPU setup](../../docs/start.md#cpu-quickstart) first. From the repository root, run the commands below. The trainer downloads [UCI Wine Quality](https://archive.ics.uci.edu/dataset/186/wine+quality) on first use, verifies its SHA-256 digest and predicts red wine quality from 11 standardized features.
 
 ```sh
+export KVLANGXVALUE_LIBRARY="$PWD/build/kvlangxvalue/lib"
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
-export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
+export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../kvlangxvalue/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
 trainer=tutorial/0-quickstart/training
 reader=tutorial/0-quickstart/reader
 run=$(mktemp -d)/training

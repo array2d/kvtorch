@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def check_imports(role, *, core=False):
     local = {p.stem for p in role.iterdir() if p.is_dir() or p.suffix == ".py"}
-    libraries = {"kvtorch", "kvspace", "deepx_heap_cuda", "torch"}
+    libraries = {"kvtorch", "kvlangxvalue", "kvspace", "deepx_heap_cuda", "torch"}
     if not core:
         libraries.update({"numpy", "torchvision"})
         if role.parent.name in ("16-video-python", "17-video-cpp"):
@@ -67,7 +67,7 @@ def check_all():
     entries = sorted((ROOT / "tutorial").glob("*/*/__main__.py"))
     with tempfile.TemporaryDirectory() as tmp:
         sandbox = Path(tmp)
-        for name in ("kvtorch", "kvspace", "deepx_heap_cuda"):
+        for name in ("kvtorch", "kvlangxvalue", "kvspace", "deepx_heap_cuda"):
             source, = importlib.util.find_spec(name).submodule_search_locations
             shutil.copytree(source, sandbox / name)
         check_imports(sandbox / "kvtorch", core=True)

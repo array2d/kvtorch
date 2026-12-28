@@ -1,9 +1,10 @@
 """Immutable configuration trees with native typed keys and XValue leaves."""
 
+from kvlangxvalue import LANGTYPE, Store
 import torch
 
 from .keys import map_key, segment
-from .kvspace import LANGTYPE, inline_value
+from .kvspace import inline_value
 from .kvtorch import _host_tensor, write_tensor
 
 
@@ -17,21 +18,17 @@ def write_config(space, root, value):
         entries = ((f"@uint32:{i}", v) for i, v in enumerate(value))
     else:
         raise ValueError("configuration containers must be nonempty dicts or lists")
+    store = Store(space)
     for key, item in entries:
         path = root + key
         if isinstance(item, (list, dict)):
             write_config(space, path + "/", item)
-        elif isinstance(item, str):
-            data = item.encode()
-            target = space.allocate(path, len(data), {LANGTYPE: b"char/utf8"})
-            target.body[:] = data
         elif isinstance(item, torch.Tensor):
             if not item.ndim or not item.numel() or item.layout != torch.strided or item.is_quantized:
                 raise ValueError(path)
             write_tensor(space, path, item)
         else:
-            dtype = {bool: torch.bool, int: torch.int64, float: torch.float64}[type(item)]
-            write_tensor(space, path, torch.tensor(item, dtype=dtype))
+            store.write(path, item)
 
 
 def read_config(space, root):
@@ -40,6 +37,7 @@ def read_config(space, root):
     if not members:
         raise ValueError(root)
     sequence = members[0].startswith("@uint32:")
+    store = Store(space)
     result = {}
     for member in members:
         token = member.removesuffix("/")
@@ -54,11 +52,10 @@ def read_config(space, root):
         else:
             value = inline_value(space, path)
             kind = value.get_attr(LANGTYPE)
-            if kind == b"char/utf8":
-                result[key] = bytes(value.body).decode()
+            if kind.startswith(b"[") and not kind.startswith(b"[]"):
+                result[key] = _host_tensor(value.body, kind).clone()
             else:
-                tensor = _host_tensor(value.body, kind)
-                result[key] = tensor.clone() if tensor.ndim else tensor.item()
+                result[key] = store.read(path, kind.decode())
     if not sequence:
         return result
     if result.keys() != set(range(len(result))):

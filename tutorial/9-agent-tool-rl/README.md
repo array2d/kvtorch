@@ -91,8 +91,9 @@ Complete the [CUDA build](../../docs/start.md#cuda-build-and-tests) and run from
 
 ```sh
 roles="$PWD/tutorial/9-agent-tool-rl"
+export KVLANGXVALUE_LIBRARY="$PWD/build/kvlangxvalue/lib"
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
-export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
+export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../kvlangxvalue/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
 export LD_LIBRARY_PATH="$PWD/../deepx-heap-cuda/build:${LD_LIBRARY_PATH}"
 export OMP_NUM_THREADS=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
 export KVTORCH_DATA="${KVTORCH_DATA:-$HOME/.cache/kvtorch}"

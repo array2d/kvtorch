@@ -7,8 +7,9 @@ How much of a Ray-style task graph can run on two machines with independent memo
 Follow the [CPU build instructions](../../docs/start.md#cpu-quickstart) through `make build`. No dataset, GPU or Ray installation is needed. From the kvtorch repository root run the following commands.
 
 ```sh
+export KVLANGXVALUE_LIBRARY="$PWD/build/kvlangxvalue/lib"
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
-export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
+export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../kvlangxvalue/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
 python3 tutorial/18-distributed-compute/main.py
 make test-distributed-compute
 ```

@@ -16,10 +16,12 @@ Consider the [CPU reader](../tutorial/0-quickstart/reader/). After step 3 it can
 
 Each path segment has a type. An XValue carries the storage medium, body and attributes. For host tensors, `attr.langtype` (tag 1) describes shape and dtype. For GPU records, tag 1 describes the handle and tag 3 describes the underlying tensor. The native library stores bytes and attributes. Bindings interpret them and check shapes.
 
+[kvlangxvalue](https://github.com/array2d/kvlangxvalue) stores Python configuration leaves as `bool`, `int64`, `float64` and `[]char/utf8`. Older snapshots with `char/utf8` string leaves require conversion before reuse. Tensor allocation stays in KVSpace so PyTorch can map the body directly.
+
 In the [CPU tutorial](../tutorial/0-quickstart/), `@uint8:1` selects slot 1 and `@uint32:0` selects element 0. These are typed numeric keys.
 
 ```text
-/configuration/optimizer/name                         char/utf8    AdamW
+/configuration/optimizer/name                         []char/utf8    AdamW
 /configuration/optimizer/betas/@uint32:0              float64      0.9
 /configuration/optimizer/betas/@uint32:1              float64      0.999
 /configuration/trace                                  bool
@@ -143,7 +145,8 @@ Zero-copy publication and reading apply to registered tensors on the same GPU. T
 | [config.py](../kvtorch/config.py) | Read and write typed configuration trees |
 | [deepx-heap-cuda bindings](https://github.com/array2d/deepx-heap-cuda/tree/5e50bfb39038f79c76993be9fd1d129467499bfb/bindings/py) | Allocate GPU memory, export and revoke handles and map read-only or writable storage independently of KVSpace and PyTorch |
 | [keys.py](../kvtorch/keys.py) | Encode typed path segments and translate dotted field names |
-| [KVSpace bindings](https://github.com/array2d/kvspace/tree/47b3c62076cbce435fd8b22ce22896798e05ac4c/bindings/py) | Address and allocate values, read and write XValue attributes and map host memory |
+| [kvlangxvalue bindings](https://github.com/array2d/kvlangxvalue/tree/v0.1.1/bindings/py) | Define the language type tag and encode and decode configuration scalars and strings |
+| [KVSpace bindings](https://github.com/array2d/kvspace/tree/v0.3.46/bindings/py) | Address and allocate values, read and write XValue attributes and map host memory |
 | [kvspace.py](../kvtorch/kvspace.py) | Manage slot locks, counters, wakeups and GPU handle publication. A mapping retains its shared lock until the last view disappears |
 | [kvtorch.py](../kvtorch/kvtorch.py) | Map memory to PyTorch tensors, bind AdamW, read and write state and operate input rings |
 

@@ -8,7 +8,7 @@
 
 A trainer, a rollout worker and a checkpoint writer all need access to model weights. They may live in different repositories, run in different processes and need the weights at different times. **How can they agree on which update is safe to read without importing each other’s code?**
 
-Our starting point was [KVLang](https://kvlang.com/). Its runtime uses [KVSpace](https://github.com/array2d/kvspace) to store data structures, values and thread stacks. KVSpace allocates memory and lets programs locate it by a typed key or by an anchor and a subkey. Two processes can use the same key even when they map the memory at different virtual addresses.
+Our starting point was [KVLang](https://kvlang.com/). Its runtime uses [KVSpace](https://github.com/array2d/kvspace) to store data structures, values and thread stacks. KVSpace allocates memory and lets programs locate it by a typed key or by an anchor and a subkey. Two processes can use the same key even when they map the memory at different virtual addresses. [kvlangxvalue](https://github.com/array2d/kvlangxvalue) gives those processes a common way to read typed values, from a learning rate stored as `float64` to the shape and element type of a mapped tensor.
 
 [deepx-infer](https://github.com/array2d/deepx-infer) applies this idea to inference weights, execution plans and session caches. **kvtorch brings it to training**, where values change as the model learns. The writer prepares an update in a spare slot, then publishes it by advancing a counter. A reader sees a complete update and can hold a tensor view until it finishes. The writer waits before reusing that storage.
 

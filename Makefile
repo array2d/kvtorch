@@ -1,6 +1,9 @@
 PYTHON ?= python3
 KVSPACE_SOURCE ?= $(CURDIR)/../kvspace
 KVSPACE_LIBRARY ?= $(KVSPACE_SOURCE)/build
+KVLANGXVALUE_SOURCE ?= $(CURDIR)/../kvlangxvalue
+KVLANGXVALUE_BUILD ?= $(CURDIR)/build/kvlangxvalue
+export KVLANGXVALUE_LIBRARY := $(KVLANGXVALUE_BUILD)/lib
 HEAP_SOURCE ?= $(CURDIR)/../deepx-heap-cuda
 HEAP_LIBRARY ?= $(HEAP_SOURCE)/build
 # A source snapshot may place both header directories directly under dependencies.
@@ -13,7 +16,7 @@ endif
 PROCESSES ?= 2
 BACKEND ?= nccl
 export KVSPACE_LIBRARY
-export PYTHONPATH := $(CURDIR):$(KVSPACE_SOURCE)/bindings/py:$(HEAP_SOURCE)/bindings/py:$(PYTHONPATH)
+export PYTHONPATH := $(CURDIR):$(KVSPACE_SOURCE)/bindings/py:$(KVLANGXVALUE_SOURCE)/bindings/py:$(HEAP_SOURCE)/bindings/py:$(PYTHONPATH)
 export PYTHONDONTWRITEBYTECODE := 1
 export OMP_NUM_THREADS := 1
 export CUBLAS_WORKSPACE_CONFIG := :4096:8
@@ -22,6 +25,9 @@ export CUBLAS_WORKSPACE_CONFIG := :4096:8
 build:
 	cmake -S "$(KVSPACE_SOURCE)" -B "$(KVSPACE_LIBRARY)" $(KVSPACE_HEADERS) -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 	cmake --build "$(KVSPACE_LIBRARY)" --target kvspace -j
+	cmake -S "$(KVLANGXVALUE_SOURCE)" -B "$(KVLANGXVALUE_BUILD)" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DKVLANG_XVALUE_BUILD_KVI=OFF \
+		-DKVLANG_KVSPACE_INCLUDE_DIRECTORY="$(KVSPACE_SOURCE)/include" -DKVLANG_KVSPACE_LIB_DIRECTORY="$(KVSPACE_LIBRARY)"
+	cmake --build "$(KVLANGXVALUE_BUILD)" --target kvlang_xvalue -j
 
 device:
 	cmake -S "$(HEAP_SOURCE)" -B "$(HEAP_LIBRARY)" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF

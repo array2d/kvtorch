@@ -5,6 +5,7 @@ import unittest
 from importlib import import_module
 from pathlib import Path
 
+import kvlangxvalue
 import kvspace
 import torch
 
@@ -51,12 +52,14 @@ class HostTest(unittest.TestCase):
             self.assertEqual(native_types("/configuration/optimizer/betas/"), {kvspace.KVSPACE_UINT32})
             self.assertIsNone(space.get(root + "parameter/0/weight"))
             value = space.xvalue(root + "optimizer/@uint32:0/weight/exp_avg")
-            self.assertEqual(value.get_attr(1), b"[16,11]float32")
+            self.assertEqual(value.get_attr(kvlangxvalue.LANGTYPE), b"[16,11]float32")
             self.assertEqual(value.body_length, 16 * 11 * 4)
-            self.assertEqual(space.xvalue("/configuration/trace").get_attr(1), b"bool")
-            self.assertEqual(space.xvalue("/configuration/optimizer/name").get_attr(1), b"char/utf8")
-            self.assertEqual(space.xvalue("/configuration/optimizer/betas/@uint32:1").get_attr(1),
-                             b"float64")
+            store = kvlangxvalue.Store(space)
+            self.assertIs(store.read("/configuration/trace", "bool"), True)
+            self.assertEqual(store.read("/configuration/optimizer/name", "[]char/utf8"), "AdamW")
+            self.assertEqual(store.read("/configuration/optimizer/betas/@uint32:1", "float64"), 0.999)
+            body = store.view(root + "optimizer/@uint32:0/weight/exp_avg", "[16,11]float32")
+            self.assertEqual(torch.frombuffer(body, dtype=torch.float32).data_ptr(), value.body_address)
             subset = read_state(space, "training", ["optimizer.0.weight.exp_avg"])
             self.assertEqual(list(subset), ["optimizer.0.weight.exp_avg"])
 
@@ -66,11 +69,13 @@ class HostTest(unittest.TestCase):
                 "mask": torch.tensor([[True, False]])}
         with connect(self.run_dir, create=True) as space:
             write_config(space, "/input/", data)
+            kvlangxvalue.Store(space).write("/input/label", "训练\0🙂")
             write_config(space, "/invalid/", [1, 2, 3])
             space.free("/invalid/@uint32:1")
         with connect(self.run_dir) as space:
             current = read_config(space, "/input/")
             self.assertTrue(torch.equal(current.pop("mask"), data.pop("mask")))
+            self.assertEqual(current.pop("label"), "训练\0🙂")
             self.assertEqual(current, data)
             listing = space.list_members("/input/")
             self.assertEqual({listing.members[i].type for i in range(listing.count)},

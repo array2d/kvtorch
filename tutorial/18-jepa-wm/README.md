@@ -60,7 +60,8 @@ root=/ephstorage/jepa-wm/runs/$job
 export JEPAWM_HOME=/ephstorage/jepa-wm/src
 export JEPAWM_DSET=/ephstorage/jepa-wm/data
 export TORCH_HOME=/ephstorage/jepa-wm/torch_hub
-export PYTHONPATH="$JEPAWM_HOME:$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
+export PYTHONPATH="$JEPAWM_HOME:$PWD:$PWD/../kvspace/bindings/py:$PWD/../kvlangxvalue/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
+export KVLANGXVALUE_LIBRARY="$PWD/build/kvlangxvalue/lib"
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
 export LD_LIBRARY_PATH="$PWD/../deepx-heap-cuda/build:${LD_LIBRARY_PATH:-}"
 ```

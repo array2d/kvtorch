@@ -12,7 +12,8 @@ Run from the kvtorch repository root. Use Python 3.10–3.13, Git, CMake, Make, 
 
 ```sh
 git clone https://github.com/array2d/kvspace.git ../kvspace
-git -C ../kvspace checkout --detach 47b3c62076cbce435fd8b22ce22896798e05ac4c
+git -C ../kvspace checkout --detach v0.3.46
+git clone --branch v0.1.1 https://github.com/array2d/kvlangxvalue.git ../kvlangxvalue
 git clone https://github.com/array2d/deepx-heap-cuda.git ../deepx-heap-cuda
 git -C ../deepx-heap-cuda checkout --detach 5e50bfb39038f79c76993be9fd1d129467499bfb
 bash ../kvspace/ci/deps.sh
@@ -21,13 +22,16 @@ export KVTORCH_DATA="${KVTORCH_DATA:-$HOME/.cache/kvtorch}"
 make build
 ```
 
+`make build` builds KVSpace and the [kvlangxvalue](https://github.com/array2d/kvlangxvalue) shared library. Use the matching Python bindings on every host.
+
 The CPU trainer downloads UCI Wine Quality on first use and verifies its SHA-256 digest. Keep the cache available for restarts. For offline use, copy the verified `raw/` directory into `$KVTORCH_DATA` first. Missing or invalid data stops training if it cannot be loaded.
 
 In the same shell, run each command as a separate process.
 
 ```sh
+export KVLANGXVALUE_LIBRARY="$PWD/build/kvlangxvalue/lib"
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
-export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
+export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../kvlangxvalue/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
 run=$(mktemp -d)/training
 python3 tutorial/0-quickstart/training "$run" init --steps 8
 python3 tutorial/0-quickstart/training "$run" train --until 3
@@ -57,13 +61,13 @@ After CPU setup, install `torchvision==0.22.1` and run `make test-cpu` for the f
 
 ## CUDA build and tests
 
-Use Linux with sparse files, shared mappings, file locks and inotify on a local filesystem. Install CUDA development tools, driver libraries, a C compiler, CMake, libatomic, NumPy and matching CUDA builds of PyTorch and torchvision. The single-GPU tests used Python 3.10, PyTorch 2.7.1, torchvision 0.22.1 and an RTX 2060. Prepare both sibling repositories and allocator headers as in the [CPU setup](#cpu-quickstart).
+Use Linux with sparse files, shared mappings, file locks and inotify on a local filesystem. Install CUDA development tools, driver libraries, a C compiler, CMake, libatomic, NumPy and matching CUDA builds of PyTorch and torchvision. The single-GPU tests used Python 3.10, PyTorch 2.7.1, torchvision 0.22.1 and an RTX 2060. Prepare all three sibling repositories and allocator headers as in the [CPU setup](#cpu-quickstart).
 
 ```sh
 make build device
 ```
 
-`make test` loads both repositories' Python bindings. To test GPU mapping and revocation separately, run this from the deepx-heap-cuda root.
+`make test` loads the KVSpace, kvlangxvalue and deepx-heap-cuda Python bindings. To test GPU mapping and revocation separately, run this from the deepx-heap-cuda root.
 
 ```sh
 LD_LIBRARY_PATH="$PWD/build:$LD_LIBRARY_PATH" PYTHONPATH=bindings/py python3 bindings/py/tests/test_mapping.py

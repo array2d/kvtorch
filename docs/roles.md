@@ -31,7 +31,7 @@ For the single-host examples, choose the interpreter explicitly for each role. T
 
 The bundled multi-pod launchers start roles with `sys.executable`. Changing a role's source path alone keeps that interpreter. Use a supervisor that selects the interpreter for each role when deploying separate environments. Keep the ranks of one distributed training group on a consistent training stack.
 
-**Current package limits.** kvtorch requires Python 3.10 or newer. The KVSpace and deepx-heap-cuda Python bindings each require at least 3.9. A 3.8-only operator needs an adapter compatible with that interpreter, for example a native extension using the KVSpace C interface that implements the same publication and slot-reuse rules. The bundled teacher cannot run unchanged on 3.8. This combination has not been tested.
+**Current package limits.** kvtorch requires Python 3.10 or newer. The KVSpace, kvlangxvalue and deepx-heap-cuda Python bindings each require at least 3.9. A 3.8-only operator needs an adapter compatible with that interpreter, for example a native extension using the KVSpace C interface that implements the same publication and slot-reuse rules. The bundled teacher cannot run unchanged on 3.8. This combination has not been tested.
 
 The processes still need compatible storage layouts, access to the same local run directory and locks, and agreement on when a reader may release storage. For shared GPU allocations, they also need compatible driver support and access to the same physical device. A virtual environment isolates Python packages. Host drivers remain shared.
 

@@ -10,11 +10,13 @@ from pathlib import Path
 from weakref import WeakSet, finalize
 
 import deepx_heap_cuda
+import kvlangxvalue
+from kvlangxvalue import LANGTYPE
 import kvspace as kvspace_binding
 
 from .keys import field_path, fields as tree_fields
 
-kvspace_binding.configure(os.environ["KVSPACE_LIBRARY"])
+kvlangxvalue.configure(os.environ["KVLANGXVALUE_LIBRARY"], os.environ["KVSPACE_LIBRARY"])
 _connections = ContextVar("connections", default=())
 _readers = WeakSet()
 _atomic = ctypes.CDLL(None if sys.platform == "darwin" else "libatomic.so.1")
@@ -26,7 +28,6 @@ _store.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int]
 _store.restype = None
 _linux = ctypes.CDLL("libc.so.6", use_errno=True) if sys.platform == "linux" else None
 IN_CLOSE_WRITE = 8
-LANGTYPE = 1
 TENSOR_TYPE = 3
 HANDLE_TYPE = f"[{deepx_heap_cuda.HANDLE_SIZE}]uint8".encode()
 

@@ -58,8 +58,9 @@ Choose a [distributed tutorial](roles.md#training-methods) and use its roles and
 From the repository root, run this in each terminal. Replace the example host with the reachable address of pod 0. Choose a fresh job directory for each experiment. The two pods can use the same path on separate local volumes.
 
 ```sh
+export KVLANGXVALUE_LIBRARY="$PWD/build/kvlangxvalue/lib"
 export KVSPACE_LIBRARY="$PWD/../kvspace/build"
-export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
+export PYTHONPATH="$PWD:$PWD/../kvspace/bindings/py:$PWD/../kvlangxvalue/bindings/py:$PWD/../deepx-heap-cuda/bindings/py"
 export LD_LIBRARY_PATH="$PWD/../deepx-heap-cuda/build:${LD_LIBRARY_PATH:-}"
 export OMP_NUM_THREADS=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
 export KVTORCH_DATA=/ephstorage/kvtorch-data/datasets

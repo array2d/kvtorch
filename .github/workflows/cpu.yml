@@ -32,8 +32,14 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: array2d/kvspace
-          ref: 47b3c62076cbce435fd8b22ce22896798e05ac4c
+          ref: v0.3.46
           path: kvspace
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: array2d/kvlangxvalue
+          ref: v0.1.1
+          path: kvlangxvalue
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
@@ -41,7 +47,7 @@ jobs:
           ref: 5e50bfb39038f79c76993be9fd1d129467499bfb
           path: deepx-heap-cuda
           persist-credentials: false
-      - name: Build KVSpace and install CPU PyTorch
+      - name: Build KVSpace and kvlangxvalue and install CPU PyTorch
         run: |
           bash ../kvspace/ci/deps.sh
           make build
