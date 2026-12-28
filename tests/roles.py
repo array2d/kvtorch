@@ -19,6 +19,8 @@ def check_imports(role, *, core=False):
         libraries.update({"numpy", "torchvision"})
         if role.parent.name in ("16-video-python", "17-video-cpp"):
             libraries.add("av")
+        if role.parent.name == "18-jepa-wm":
+            libraries.update({"app", "src", "evals"})
     allowed = sys.stdlib_module_names | local | libraries
     for file in role.rglob("*.py"):
         for node in ast.walk(ast.parse(file.read_text())):

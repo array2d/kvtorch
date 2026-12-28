@@ -190,12 +190,24 @@ def reserve_device(kvspace, groups):
             offset += (tensor.nbytes + 255) // 256 * 256
 
 
+def _contiguous_strides(shape):
+    strides = []
+    step = 1
+    for size in reversed(shape):
+        strides.append(step)
+        step *= size
+    return tuple(reversed(strides))
+
+
 def _device_views(mapping, fields, guard=None):
-    storage = torch.as_tensor(_Storage(mapping, guard), device="cuda")
+    storage = torch.as_tensor(_Storage(mapping, guard), device="cuda").untyped_storage()
     views = {}
     for name, (handle, kind) in fields.items():
         shape, dtype = decode_langtype(kind, handle.length)
-        views[name] = storage.narrow(0, handle.offset, handle.length).view(dtype).view(shape)
+        if handle.offset % dtype.itemsize:
+            raise ValueError(name)
+        view = torch.empty(0, dtype=dtype, device="cuda")
+        views[name] = view.set_(storage, handle.offset // dtype.itemsize, shape, _contiguous_strides(shape))
     return views
 
 
