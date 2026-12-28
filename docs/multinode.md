@@ -69,7 +69,7 @@ job=trial-dpo
 root="$PWD/jobs/$job"
 ```
 
-For [video tutorials 16 and 17](video.md), follow their own encoder and decoder setup and launch instructions.
+For [video tutorials 16 and 17](video.md), follow their own encoder and decoder setup and launch instructions. [JEPA-WM on Wall](../tutorial/18-jepa-wm/#train-on-two-pods) uses two eight-GPU pods and requests a global checkpoint every 418 steps.
 
 For tutorials 1–9 and 11–15, download and verify the data once. For another tutorial, set `t` and `job` before defining `root`. Use its own download command. Tutorial 8 uses `synthesizer`, tutorial 14 uses `training` and the others use `dataloader`. The [loader](../tutorial/5-dpo/dataloader/__main__.py) checks SHA-256 hashes before decoding files under `$KVTORCH_DATA/raw`. Consult each source for attribution and usage terms.
 

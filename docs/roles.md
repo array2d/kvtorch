@@ -62,11 +62,11 @@ The deployment can assign a data loader, a trainer, an agent and a checkpoint wr
 
 A data-parallel training process has a **rank**, its position in a fixed group. DistributedDataParallel (DDP) keeps one model replica per rank. Fully Sharded Data Parallel (FSDP2) partitions parameters. A **pod** groups local processes that share an allocation domain. A worker on another host must obtain the bytes through a transport.
 
-[Tutorial 18](../tutorial/18-distributed-compute/) separates identity from placement on two hosts. Two tasks on the receiving host reuse the same local copy of an input. A failed producer can repeat a pure operation because downstream tasks wait for the writer to exit successfully. Section 10 discusses why the same rule needs refinement for agents with external effects.
+[Distributed compute](../tutorial/18-distributed-compute/) separates identity from placement on two hosts. Two tasks on the receiving host reuse the same local copy of an input. A failed producer can repeat a pure operation because downstream tasks wait for the writer to exit successfully. Section 10 discusses why the same rule needs refinement for agents with external effects.
 
 ## Training methods
 
-The first seventeen rows link to runnable examples. Start with the CPU quickstart. The other sixteen support [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
+The first eighteen rows link to runnable examples. Start with the CPU quickstart. The other seventeen support [multinode training](multinode.md). The remaining rows sketch extensions. All vision archives include progress, weights, gradients and optimizer state. The last column highlights method-specific requirements.
 
 **Table 3.** Role assignments. Implemented workloads appear in tutorial order, followed by proposed extensions in alphabetical order.
 
@@ -89,6 +89,7 @@ The first seventeen rows link to runnable examples. Start with the CPU quickstar
 | [15 · Split benchmark](../tutorial/15-split/) | Same compiled DDP decoder | One loader publishes typed windows per pod | Same compiled loss | A separate process validates and accepts the replica |
 | [16 · Video in Python](../tutorial/16-video-python/) | Compiled residual CNN with DDP | PyAV and NVDEC inside the trainer, optional prefetch | Luma reconstruction MSE | Rebuild the sample schedule from step and source digest |
 | [17 · Video in C++](../tutorial/17-video-cpp/) | Same CNN consuming mapped slots | Independent C++ NVDEC threads | Same luma objective | GPU ring ownership, CUDA completion and global snapshots |
+| [18 · JEPA-WM on Wall](../tutorial/18-jepa-wm/) | Predict future visual features over two steps | Frames, actions and proprioception | Distance to frozen encoder features | Export the predictor and proprioceptive encoder from an epoch snapshot for planning |
 | Diffusion | Update denoiser | Samples, conditioning, noise and timesteps | Noise or velocity error | Schedule, RNG and moving average |
 | GAN | Alternate generator and discriminator | Real samples and latent variables | Adversarial objectives | Both models, optimizers and update phase |
 | Instruction tuning or multimodal SFT | Update model or projector | Conversations, media, masks | Target tokens only | Templates, tokenizer, encoders and cursor |

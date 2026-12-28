@@ -12,6 +12,12 @@ Our starting point was [KVLang](https://kvlang.com/). Its runtime uses [KVSpace]
 
 [deepx-infer](https://github.com/array2d/deepx-infer) applies this idea to inference weights, execution plans and session caches. **kvtorch brings it to training**, where values change as the model learns. The writer prepares an update in a spare slot, then publishes it by advancing a counter. A reader sees a complete update and can hold a tensor view until it finishes. The writer waits before reusing that storage.
 
+## Can a world model plan a path through a wall opening?
+
+In [JEPA-WM on Wall](tutorial/18-jepa-wm/), a predictor learns what an agent will see after it moves. A separate planner uses those predictions to choose a path to a goal. Two pods with 16 NVIDIA A800 GPUs in total trained for **50 epochs in 72.1 minutes**, including 50 global checkpoint commits.
+
+The planner reached the goal in **80 of 96 episodes at epoch 40** and **77 of 96 at epoch 50**, even as training loss fell. An evaluator can revisit either snapshot after the trainers exit. [Compare the six checkpoints from one training seed](tutorial/18-jepa-wm/#planning-results).
+
 ## One training job, separate Python environments
 
 **Inference and training can belong to the same job and use different Python interpreters, virtual environments and PyTorch builds.** In [online distillation](tutorial/6-distill/), a frozen teacher runs inference and publishes logits for the student. In [reinforcement learning](tutorial/7-agent-rl/), a sampler reads a published policy and returns actions, rewards and behavior log probabilities for the trainer.
@@ -87,9 +93,9 @@ To adopt this pattern, choose one boundary in your training loop. Agree on the k
 
 ## What we have tested
 
-The [17 training tutorials](docs/roles.md) cover DDP, preference learning, distillation, agent rollouts and FSDP2. Each role directory can run from its own checkout. The [CPU regression suite](docs/start.md#test-more-roles) checks real inputs, role isolation, shard recovery and interrupted checkpoints.
+The [18 training tutorials](docs/roles.md) cover DDP, preference learning, distillation, agent rollouts and FSDP2. Each role directory can run from its own checkout. The [CPU regression suite](docs/start.md#test-more-roles) checks real inputs, role isolation, shard recovery and interrupted checkpoints.
 
-[Tutorial 18](tutorial/18-distributed-compute/) runs a Ray-style task graph on two CPU nodes. Tasks share local tensors by KVSpace key. One input travels to the second node, where two tasks reuse it. Only their combined result travels back. The example kills a worker halfway through a write and checks every element after retry.
+[Distributed compute](tutorial/18-distributed-compute/) runs a Ray-style task graph on two CPU nodes. Tasks share local tensors by KVSpace key. One input travels to the second node, where two tasks reuse it. Only their combined result travels back. The example kills a worker halfway through a write and checks every element after retry.
 
 In a [16-GPU benchmark](docs/benchmark.md), moving input preparation and checkpoint validation into separate processes changed median steady-state MFU from 76.45% to 76.36%. Both versions compiled the same decoder and loss. Inputs were staged before timing. Repeated runs showed small numerical differences. [Choose a layout for development, scaling and operations](docs/integrated-vs-split.md).
 
