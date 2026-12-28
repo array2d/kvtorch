@@ -102,7 +102,7 @@ python3 "$roles/holder" "$run" --processes 2 &
 owner=$!
 ```
 
-Wait for `device storage ready`. Use the same run directory, environment and visible GPU 0 for all local roles. Across containers, share the mount, locks, user and network namespace.
+Wait for `device storage ready`. Use the same run directory and physical GPU 0 for all local roles. The rollout sampler and trainer can use [separate Python environments within this job](../../docs/roles.md#one-job-multiple-python-environments). The commands below use the current interpreter for both. Across containers, share the mount, locks, user and network namespace.
 
 ```sh
 python3 "$roles/dataloader" "$run" &

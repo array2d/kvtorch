@@ -12,6 +12,14 @@ Our starting point was [KVLang](https://kvlang.com/). Its runtime uses [KVSpace]
 
 [deepx-infer](https://github.com/array2d/deepx-infer) applies this idea to inference weights, execution plans and session caches. **kvtorch brings it to training**, where values change as the model learns. The writer prepares an update in a spare slot, then publishes it by advancing a counter. A reader sees a complete update and can hold a tensor view until it finishes. The writer waits before reusing that storage.
 
+## One training job, separate Python environments
+
+**Inference and training can belong to the same job and use different Python interpreters, virtual environments and PyTorch builds.** In [online distillation](tutorial/6-distill/), a frozen teacher runs inference and publishes logits for the student. In [reinforcement learning](tutorial/7-agent-rl/), a sampler reads a published policy and returns actions, rewards and behavior log probabilities for the trainer.
+
+Suppose a custom inference operator only ships for CPython 3.8. The training team wants CPython 3.12 and a newer PyTorch build for `torch.compile`. Run each role from its own virtual environment. The trainer can upgrade without loading or rebuilding the teacher's operator. Both processes agree on the data they exchange through KVSpace.
+
+The 3.8 example requires a compatible native adapter. The current Python packages have higher minimum versions. See [how to isolate dependencies within one job](docs/roles.md#one-job-multiple-python-environments).
+
 ## Which training jobs benefit?
 
 Start with the data another process needs. A sub-billion-parameter video model may benefit from a shared input ring. A 70B adapter run may need only the frozen base revision and the small trainable state. For a 100B full training job, estimate how long the slowest pod keeps the other trainers paused.

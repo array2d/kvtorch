@@ -6,6 +6,35 @@ We model a training job as a set of producers and consumers. A producer writes n
 
 The [training methods](#training-methods) below apply this model to supervised learning, preference learning and reinforcement learning.
 
+## One job, multiple Python environments
+
+A training job can have one input sequence and one restart point while its processes use independent Python environments. Each process starts its own interpreter and loads the PyTorch build and native operators that it needs. Install each virtual environment (`venv`) with the interpreter selected for that role. Activating a different environment in an already running interpreter cannot change the binary interface of an imported operator.
+
+### Online distillation
+
+In [tutorial 6](../tutorial/6-distill/#distributed-key-tree), the teacher reads a batch, runs frozen weights and publishes `/teacher/slot/{slot}/logits` before advancing `/teacher/written`. The student pairs the logits with the same images in the same order and differentiates only its own loss. Both sides must agree on the teacher weights, class order, shape, data type and meaning of the logits. The student applies the temperature. This example transfers logits through host memory.
+
+For example, a teacher operator may be available only for CPython 3.8. The student team may choose CPython 3.12 or later with a compatible newer PyTorch build to run `torch.compile`. That interpreter choice belongs to this example. The compiler's supported Python versions depend on the PyTorch release.
+
+### Reinforcement learning
+
+In [tutorial 7](../tutorial/7-agent-rl/#distributed-key-tree), the sampler uses the published policy for inference and writes `action`, `reward`, `behavior_log_probability` and `policy_step` under `/reinforcement_learning/slot/{slot}/`. The trainer recomputes probabilities for the recorded actions and updates the policy. It verifies the recorded policy step before using the batch. This exchange runs in both directions. A rollout engine can change its dependencies independently as long as it can still interpret the policy weights and produce records with the same semantics.
+
+### Launch and compatibility
+
+For the single-host examples, choose the interpreter explicitly for each role. The commands below replace the teacher and student commands in tutorial 6 after the holder, loader and checkpoint worker have started. Set `INFERENCE_VENV` and `TRAINING_VENV` to the two environment directories. Both must support their installed packages.
+
+```sh
+"$INFERENCE_VENV/bin/python" "$roles/teacher" "$run" &
+"$TRAINING_VENV/bin/python" -m torch.distributed.run --standalone --nproc-per-node=2 "$roles/training" "$run"
+```
+
+The bundled multi-pod launchers start roles with `sys.executable`. Changing a role's source path alone keeps that interpreter. Use a supervisor that selects the interpreter for each role when deploying separate environments. Keep the ranks of one distributed training group on a consistent training stack.
+
+**Current package limits.** kvtorch requires Python 3.10 or newer. The KVSpace and deepx-heap-cuda Python bindings each require at least 3.9. A 3.8-only operator needs an adapter compatible with that interpreter, for example a native extension using the KVSpace C interface that implements the same publication and slot-reuse rules. The bundled teacher cannot run unchanged on 3.8. This combination has not been tested.
+
+The processes still need compatible storage layouts, access to the same local run directory and locks, and agreement on when a reader may release storage. For shared GPU allocations, they also need compatible driver support and access to the same physical device. A virtual environment isolates Python packages. Host drivers remain shared.
+
 ## Units of work
 
 Consider one tool call in a reinforcement learning (RL) rollout. **Input** records what the agent did. **Loss** evaluates the response. **Training** recomputes the action probability under the current policy and backpropagates. **State** keeps enough information to recover, including the response if the call cannot be replayed.

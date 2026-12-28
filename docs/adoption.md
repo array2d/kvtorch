@@ -6,13 +6,19 @@
 
 Can a process inspect or replace part of a training job without loading the trainer or observing an incomplete update? We study this question in kvtorch, where local processes address tensors by typed paths in KVSpace. Writers publish complete updates, readers retain the storage they use, and a coordinator selects a common restart point from local checkpoint receipts. In a failure test simulating two pods on one host, one pod saved step 4 while the other retained step 2. Both restarted from step 2 and matched all 40 fields of the uninterrupted run at step 6. In the earlier benchmark at `56adf7e`, a decoder on 16 NVIDIA A800 graphics processors with preloaded inputs sustained 465,908 tokens per second with integrated input preparation and 465,323 with separate input and checkpoint processes. The four runs produced different training state digests. The measurements support separating these roles for this workload while leaving the cost of streaming and the reproducibility of other workloads open.
 
-**Keywords** · shared memory · tensor lifetime · checkpoint recovery · distributed training
+**Keywords** · dependency isolation · shared memory · tensor lifetime · checkpoint recovery · distributed training
 
 ## 1. Introduction
 
 Suppose a reader wants the first AdamW moment of one layer at update 3. Its name identifies a tensor, but the trainer may already be preparing update 4. Even if the reader finds the right bytes, a later update can reuse the allocation before the reader finishes. Across machines, two individually complete checkpoints can describe different updates. These are three separate questions of **identity**, **lifetime** and **agreement**.
 
 We study a design in which the application defines these three rules. KVSpace allocates and locates local objects. PyTorch computes gradients and updates model state. kvtorch associates named tensors with a publication and controls when storage can be reused. A separate protocol accepts a distributed checkpoint.
+
+### When two roles require incompatible dependencies
+
+**A dependency conflict can justify splitting a job at any model size.** A teacher may need a binary operator built for an older Python interpreter. Rebuilding it for the student's PyTorch release can delay every upgrade. With one virtual environment per process, the teacher can keep that operator while the student adopts a newer compiler. The same choice applies to a rollout engine and a policy trainer in reinforcement learning.
+
+Process isolation lets each role load its own libraries. KVSpace gives those processes a common place to exchange typed tensors. If small messages suffice, a queue or a remote procedure call may be simpler. Consider KVSpace when local readers also need to reuse large batches or borrow published weights. Test the upgrade by changing only the trainer environment, replaying fixed inputs and comparing the teacher outputs or rollout records before checking the next optimizer update. [Section 2](roles.md#one-job-multiple-python-environments) describes the compatibility requirements.
 
 ### Research questions
 
