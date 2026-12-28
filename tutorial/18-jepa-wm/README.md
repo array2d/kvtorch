@@ -165,11 +165,11 @@ Training loss (L2 distance on latent features, mean over one epoch, from `losses
 | 3 | 0.04554 |
 | 4 | 0.03687 |
 | 5 | 0.03131 |
-| 25 | 0.01324 |
-| 30 | 0.01072 |
-| 35 | 0.01014 |
-| 40 | 0.00953 |
-| 45 | 0.00910 |
+| 25 | 0.01325 |
+| 30 | 0.01158 |
+| 35 | 0.01026 |
+| 40 | 0.00934 |
+| 45 | 0.00916 |
 | 50 | 0.00836 |
 
 Planning evaluation (official CEM planner, `wall_L2_cem_sourcerandstate_H6_nas6_ctxt2`, 96 episodes per epoch, seed 1). Five selected checkpoints of seed 234:
