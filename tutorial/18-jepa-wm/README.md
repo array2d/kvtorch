@@ -6,13 +6,15 @@ Train a world model on two pods, then use a separate planner to guide an agent t
 
 Imagine the goal is straight ahead, across a wall. Moving toward it leads into the wall. Moving sideways first can lead to the opening. How can an agent compare those moves before it takes one?
 
-During training, a frozen DINOv2 ViT-S/14 encoder turns each 224 × 224 image into visual features. Given recent features, the agent’s own position and candidate actions, a six-layer predictor forecasts future features. Training rolls the prediction forward for two steps and compares it with features from the recorded future frames. The learned components are the predictor and the encoder for the agent’s own state.
+**Training uses recorded trajectories.** The [Wall dataset loader](https://github.com/facebookresearch/jepa-wms/blob/13cf1d9c7e476f53c17714d2e0f1dc239a883ce0/app/plan_common/datasets/wall_dset.py) reads observations from `wall_single/obses/episode_*.pth` alongside recorded actions and states. A frozen DINOv2 ViT-S/14 encoder turns each 224 × 224 image into features. A six-layer predictor uses recent features, the agent’s own state and actions to predict future features. Training compares a two-step rollout with the recorded future and updates the predictor and the encoder for the agent’s own state.
 
-At evaluation time, the cross-entropy method (CEM) planner samples action sequences. It uses the world model to predict where each sequence would lead in feature space, scores the predictions by distance to the goal features and refines the search around the best candidates. **The planner chooses actions. The model learns to predict their consequences.**
+**Planning tests a new route in the simulator.** The evaluator samples a start and a goal on opposite sides of the wall. In each of 30 rounds, the cross-entropy method (CEM) planner scores 300 candidate six-step action sequences against the goal in feature space. The planner uses the best 10 candidates to refine its sampling distribution.
+
+**What does a replay show?** The [evaluator](https://github.com/facebookresearch/jepa-wms/blob/13cf1d9c7e476f53c17714d2e0f1dc239a883ce0/evals/simu_env_planning/planning/plan_evaluator.py#L533-L559) executes the chosen actions and records the simulator’s observations in `video_agent_goal_*.mp4`. The world model predicts features internally. The red dot can pass through the opening and still miss the goal. [Wall counts a success](https://github.com/facebookresearch/jepa-wms/blob/13cf1d9c7e476f53c17714d2e0f1dc239a883ce0/evals/simu_env_planning/envs/wall_gym_wrap.py#L60-L66) when the final position is less than 4.5 simulator units from the goal.
 
 ## Planning results
 
-The reported run used training seed 234. Each checkpoint faced 96 episodes with evaluation seed 1 and the upstream Wall planner. Rows are ordered by epoch. Multiply the epoch by 418 to locate its global step. Loss is the mean of the 418 local losses logged by rank 0 in each epoch.
+All six checkpoints came from **one training run with seed 234**. Each row uses one eight-GPU pod, evaluation seed 1 and 96 episodes. Rows follow epoch order. Mean loss covers the 418 steps logged by global rank 0 in that epoch.
 
 | Epoch | Mean loss | Goals | Success |
 |---:|---:|---:|---:|
@@ -20,19 +22,20 @@ The reported run used training seed 234. Each checkpoint faced 96 episodes with 
 | 30 | 0.01158 | 77/96 | 80.21% |
 | 35 | 0.01026 | 78/96 | 81.25% |
 | **40** | **0.00934** | **80/96** | **83.33%** |
-| 45 | 0.00916 | 78/96 | 81.25% |
-| 50 | 0.00836 | 77/96 | 80.21% |
+| 45 | 0.00915 | 78/96 | 81.25% |
+| 50 | 0.00836 | 79/96 | 82.29% |
 
-**Which snapshot would you keep?** Epoch 50 had the lowest training loss. Epoch 40 reached three more goals on this evaluation. Predicting recorded features accurately and choosing actions that reach a goal measure different things. The three-episode gap alone cannot establish which model generalizes better.
+Mean success was **81.77%** with a sample standard deviation of **1.09 percentage points** across snapshots. Epoch 50 had the lowest training loss among these six, while epoch 40 reached one more goal. That small difference leaves open which model generalizes better. [The paper](#comparison-with-the-paper) also measures variation across training seeds.
 
-Mean success was **81.42%** across the six snapshots, with a sample standard deviation of **1.22 percentage points**. All six came from one training run. [See the paper’s evaluation protocol](#comparison-with-the-paper) before comparing scores.
+**Why are there two scores for epoch 50?** The first evaluation used two pods with 16 GPUs and reached 77/96 goals (80.21%). Reopening the same snapshot on eight GPUs yielded 79 successes and 17 failures, matching the replay labels. The [upstream evaluator](https://github.com/facebookresearch/jepa-wms/blob/13cf1d9c7e476f53c17714d2e0f1dc239a883ce0/evals/simu_env_planning/eval.py#L158-L172) includes the rank in its random seed. Changing the GPU count redistributes episodes across ranks and can change their start and goal positions. Only the eight-GPU rerun enters the table and mean.
 
 ## Follow step 16,720 through KVSpace
 
 1. Each dataloader writes batch 16,720 to slot 0 of its four-slot ring and advances `/dataloader/written`. The trainer signals consumption through `/training/published` before the loader can reuse that slot.
 2. PyTorch DistributedDataParallel (DDP) synchronizes gradients across 16 ranks. Each trainer updates its mapped parameters and AdamW state and publishes its completed step.
-3. Both pods have the same target, 40 × 418 = 16,720, in `/control/requested`. Trainers pause at that boundary. Each pod’s checkpoint worker waits for all local ranks, archives local rank 0’s replica and verifies the snapshot. The coordinator commits the checkpoint across both pods before training continues.
-4. After training exits, the evaluator can open that archive, export just `predictor` and `proprio_encoder` weights and run the [upstream planner](https://github.com/facebookresearch/jepa-wms/tree/13cf1d9c7e476f53c17714d2e0f1dc239a883ce0). It needs neither the training processes nor their live GPU allocations.
+3. Both pods have the same target, 40 × 418 = 16,720, in `/control/requested`. On reaching it, trainers set `/control/checkpointing` and wait before the next update. Each pod’s checkpoint worker waits for every local rank, archives local rank 0’s replica, verifies the snapshot and publishes `/control/saved`.
+4. The coordinator commits after both pods report success. The local controllers release the trainers for the next target. At step 16,721, rank 0 spent **326.8 ms** in `next_step`. The checkpoint worker handled the copy while the trainer waited.
+5. After training ended, the evaluator reopened the archive for step 16,720 and exported only the `predictor` and `proprio_encoder` weights. The eight-GPU evaluation took about 20 minutes. It needed no live trainer or training GPU allocation.
 
 ## Repository and role layout
 
@@ -113,9 +116,9 @@ python3 "$t/evaluation" "$snapshot" "$root/eval" --episodes 96 --seed 1 \
   --workers 8 --pod 0 --pods 1 --master-host "$host" --master-port 29521
 ```
 
-Use `--archive` with an archive directory to evaluate every snapshot in order (increasing step). The script skips snapshots whose `eval.csv` already exists. Add `--bfloat16` to wrap the encoder, predictor and proprioceptive encoder in BF16 autocast during evaluation; this is faster but not bit-identical to the official FP32 evaluation and is not the submission protocol.
+Use `--archive` with an archive directory to evaluate every snapshot in order (increasing step). The script skips snapshots whose `eval.csv` already exists. Give each GPU layout its own output directory when repeating an evaluation. Use the default FP32 setting for the official evaluation protocol. Adding `--bfloat16` enables BF16 autocast for the encoder, predictor and proprioceptive encoder and can change the results.
 
-Each evaluation writes `eval.csv` with `episode_success` under `simu_env_planning/<tag>/epoch-<n>/`. The success rate for an epoch is `episode_success`; the last-ten-epoch mean and standard deviation are computed from those values.
+Each evaluation writes `eval.csv` with `episode_success` under `simu_env_planning/<tag>/epoch-<n>/`. Use one `episode_success` per selected epoch under the same evaluation settings.
 
 ## What was verified
 
@@ -178,17 +181,19 @@ Single seed 234, 50 epochs, 16×A800-SXM4-80GB, PyTorch 2.7.0+cu126, NCCL 2.26.2
 
 The 50 epochs took **4,326 seconds (72.1 minutes, 19.2 GPU-hours)** including 50 global checkpoint commits. This is training wall time. Planning evaluation runs separately. The paper reports 50 minutes on 16 H100 GPUs in Table 6. The hardware differs, so the time difference cannot isolate kvtorch overhead.
 
-| Metric | Reported value |
-|---|---:|
-| Batches per epoch | 418 |
-| Global batch | 128 (8 per GPU) |
-| Mean checkpoint pause per step | 1.5–2.4 ms |
-| Mean compute per step | 188–191 ms |
-| Mean input fetch per step | 3.0–3.1 ms |
-| Optimizer steps | 20,900 |
-| Peak trainer GPU memory (allocated / reserved) | 8,254 MiB / 9,360 MiB |
+Global rank 0 recorded 20,900 consecutive steps. The table gives full-run means and medians in execution order.
 
-Mean loss on rank 0 fell from 0.50018 to 0.06814, 0.04554, 0.03687 and 0.03131 over epochs 1–5. The [planning results](#planning-results) pair later losses with goal counts.
+| Step phase | Mean | Median |
+|---|---:|---:|
+| Check or wait in `next_step` | 2.52 ms | 1.65 ms |
+| Schedule and fetch input | 3.15 ms | 3.07 ms |
+| Compute and synchronize | 198.29 ms | 188.59 ms |
+
+**How long does saving interrupt training?** The first step after each of 49 intermediate commits spent a median **345.2 ms** in `next_step` (317.4–602.7 ms). The other 20,851 steps took a median 1.64 ms there. The final commit has no following step. These timings include coordination and waiting for the other ranks, so they cannot isolate the copy time.
+
+**Why is the mean compute time higher than the median?** Epochs 5–7 averaged 346.0, 359.1 and 319.9 ms per step. Across the full run, compute and synchronization totaled 4,144.3 seconds. The phase timers exclude publication and logging. Peak trainer GPU memory was 8,254 MiB allocated and 9,360 MiB reserved.
+
+Mean training loss fell from 0.50018 at epoch 1 to 0.03131 at epoch 5. It reached its minimum of 0.00780 at epoch 49. The six [planning evaluations](#planning-results) did not include epoch 49.
 
 ## Comparison with the paper
 

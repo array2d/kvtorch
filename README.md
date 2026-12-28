@@ -14,9 +14,9 @@ Our starting point was [KVLang](https://kvlang.com/). Its runtime uses [KVSpace]
 
 ## Can a world model plan a path through a wall opening?
 
-In [JEPA-WM on Wall](tutorial/18-jepa-wm/), a predictor learns what an agent will see after it moves. A separate planner uses those predictions to choose a path to a goal. Two pods with 16 NVIDIA A800 GPUs in total trained for **50 epochs in 72.1 minutes**, including 50 global checkpoint commits.
+In [JEPA-WM on Wall](tutorial/18-jepa-wm/), a world model predicts how a move will change the agent’s view. A planner uses those predictions to steer through a gap and stop near the goal. Training on two pods with 16 NVIDIA A800 GPUs took **72.1 minutes for 50 epochs**, including 50 global checkpoint commits.
 
-The planner reached the goal in **80 of 96 episodes at epoch 40** and **77 of 96 at epoch 50**, even as training loss fell. An evaluator can revisit either snapshot after the trainers exit. [Compare the six checkpoints from one training seed](tutorial/18-jepa-wm/#planning-results).
+After training ended, a separate evaluator loaded six archived snapshots on one eight-GPU pod. The planner reached the goal in **80 of 96 episodes at epoch 40** and **79 of 96 at epoch 50**. The team could repeat an evaluation with a different GPU count without restarting training. [Compare the six checkpoints and the epoch 50 rerun](tutorial/18-jepa-wm/#planning-results).
 
 ## One training job, separate Python environments
 
